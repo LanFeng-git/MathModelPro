@@ -55,7 +55,7 @@ MathModelPro 是一个面向数学建模竞赛的 AI 辅助平台，采用 **4 �
 ### 1. 克隆项目
 
 ```bash
-git clone --recurse-submodules https://github.com/Anhen-1117/MathModelPro.git
+git clone --recurse-submodules https://github.com/LanFeng-git/MathModelPro.git
 cd MathModelPro
 ```
 
