@@ -1,30 +1,29 @@
 """知识库 + 竞赛日历 + 论文验收 API"""
 
-import os
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional
 
-from app.core.engine.knowledge import knowledge_base
 from app.core.engine.competitions import competition_calendar
-from app.core.engine.validator import paper_validator
-from app.core.engine.typst_compiler import typst_compiler
-from app.core.engine.web_search import unified_search
+from app.core.engine.evaluator import PhaseEvaluator
+from app.core.engine.handoff import handoff_manager
 from app.core.engine.hil import hil_manager
-from app.core.engine.papers import paper_database
-from app.core.engine.rag import rag_engine
-from app.core.engine.evaluator import PhaseEvaluator, FeedbackRunner, EvalMode
-from app.core.engine.handoff import handoff_manager, retry_handler
-from app.core.engine.tavily_search import tavily_engine
 from app.core.engine.i18n import i18n
 from app.core.engine.interpreter import LocalInterpreter
-from app.core.engine.literature import LiteratureSearch, Paper
+from app.core.engine.knowledge import knowledge_base
+from app.core.engine.literature import LiteratureSearch
+from app.core.engine.papers import paper_database
+from app.core.engine.rag import rag_engine
+from app.core.engine.tavily_search import tavily_engine
+from app.core.engine.typst_compiler import typst_compiler
+from app.core.engine.validator import paper_validator
+from app.core.engine.web_search import unified_search
 from app.models.database import LiteratureDB, SessionLocal
 
 router = APIRouter(prefix="/api/v1", tags=["knowledge"])
 
 
 # ── 知识库 ────────────────────────────────────────────────
+
 
 @router.get("/knowledge/models")
 async def get_all_models():
@@ -54,12 +53,13 @@ async def get_decision_tree():
 
 
 class RecommendRequest(BaseModel):
-    problem_type: Optional[str] = ""
-    keywords: Optional[List[str]] = None
+    problem_type: str | None = ""
+    keywords: list[str] | None = None
 
     def model_post_init(self, __context):
         if self.keywords is None:
             self.keywords = []
+
 
 @router.post("/knowledge/recommend")
 async def recommend_models(req: RecommendRequest):
@@ -68,6 +68,7 @@ async def recommend_models(req: RecommendRequest):
 
 
 # ── 竞赛日历 ──────────────────────────────────────────────
+
 
 @router.get("/competitions")
 async def get_competitions():
@@ -92,9 +93,11 @@ async def get_upcoming_competitions():
 
 # ── 论文验收 ──────────────────────────────────────────────
 
+
 class ValidateRequest(BaseModel):
     content: str
-    problem_text: Optional[str] = ""
+    problem_text: str | None = ""
+
 
 @router.post("/validate/paper")
 async def validate_paper(req: ValidateRequest):
@@ -144,7 +147,7 @@ PHASE_TOKEN_ESTIMATE = {
 
 class EstimateRequest(BaseModel):
     model: str = "deepseek-chat"
-    phases: Optional[List[str]] = None  # 默认全部阶段
+    phases: list[str] | None = None  # 默认全部阶段
 
 
 @router.post("/estimate/cost")
@@ -183,6 +186,7 @@ async def estimate_cost(req: EstimateRequest):
 
 # ── Typst 编译 ────────────────────────────────────────────
 
+
 @router.get("/typst/templates")
 async def get_typst_templates():
     """获取可用 Typst 模板"""
@@ -208,6 +212,7 @@ async def compile_paper(req: CompileRequest):
 
 # ── Web 搜索 ──────────────────────────────────────────────
 
+
 @router.get("/search")
 async def web_search(q: str, max_results: int = 5):
     """统一搜索（网页 + 学术论文）"""
@@ -215,6 +220,7 @@ async def web_search(q: str, max_results: int = 5):
 
 
 # ── HIL 人机协作 ──────────────────────────────────────────
+
 
 @router.get("/hil/pending")
 async def get_hil_pending():
@@ -230,7 +236,7 @@ async def get_hil_resolved():
 
 class HILDecision(BaseModel):
     action: str
-    user_input: Optional[str] = None
+    user_input: str | None = None
 
 
 @router.post("/hil/decide/{cp_id}")
@@ -243,6 +249,7 @@ async def hil_decide(cp_id: str, decision: HILDecision):
 
 
 # ── 获奖论文数据 ──────────────────────────────────────────
+
 
 @router.get("/papers/patterns")
 async def get_paper_patterns(competition: str = None, award: str = None):
@@ -264,18 +271,20 @@ async def get_writing_guidelines():
 
 # ── RAG 知识库检索 ──────────────────────────────────────────
 
+
 async def init_rag_engine():
     """初始化 RAG 引擎（由 lifespan 调用）"""
     try:
         await rag_engine.initialize()
     except Exception as e:
         import logging
+
         logging.warning(f"RAG 初始化失败: {e}")
 
 
 class RAGSearchRequest(BaseModel):
     query: str
-    category: Optional[str] = None
+    category: str | None = None
     top_k: int = 5
 
 
@@ -314,7 +323,7 @@ async def rag_stats():
 class EvaluateRequest(BaseModel):
     content: str
     phase: str = "paper"  # analysis/modeling/coding/paper
-    problem_text: Optional[str] = ""
+    problem_text: str | None = ""
 
 
 @router.post("/evaluate")
@@ -369,10 +378,17 @@ async def register_model(
 ):
     """注册备用模型"""
     from app.core.engine.handoff import ModelConfig
-    handoff_manager.register_model(ModelConfig(
-        name=name, api_key=api_key, base_url=base_url,
-        model_id=model_id, api_type=api_type, priority=priority,
-    ))
+
+    handoff_manager.register_model(
+        ModelConfig(
+            name=name,
+            api_key=api_key,
+            base_url=base_url,
+            model_id=model_id,
+            api_type=api_type,
+            priority=priority,
+        )
+    )
     return {"message": f"模型 {name} 已注册", "total_models": len(handoff_manager.models)}
 
 
@@ -463,7 +479,7 @@ async def get_available_languages():
             "r": interpreter.is_language_available("r"),
             "matlab": interpreter.is_language_available("matlab"),
             "julia": interpreter.is_language_available("julia"),
-        }
+        },
     }
 
 
@@ -556,9 +572,12 @@ async def literature_export(
     """导出任务关联的文献（BibTeX / 参考文献列表）"""
     db = SessionLocal()
     try:
-        entries = db.query(LiteratureDB).filter(
-            LiteratureDB.task_id == task_id
-        ).order_by(LiteratureDB.citation_count.desc()).all()
+        entries = (
+            db.query(LiteratureDB)
+            .filter(LiteratureDB.task_id == task_id)
+            .order_by(LiteratureDB.citation_count.desc())
+            .all()
+        )
 
         if not entries:
             raise HTTPException(404, f"任务 {task_id} 没有关联文献")
@@ -595,9 +614,12 @@ async def literature_stats():
         total = db.query(LiteratureDB).count()
         sources = {}
         from sqlalchemy import func
-        rows = db.query(
-            LiteratureDB.source, func.count(LiteratureDB.id)
-        ).group_by(LiteratureDB.source).all()
+
+        rows = (
+            db.query(LiteratureDB.source, func.count(LiteratureDB.id))
+            .group_by(LiteratureDB.source)
+            .all()
+        )
         sources = {r[0]: r[1] for r in rows}
 
         return {

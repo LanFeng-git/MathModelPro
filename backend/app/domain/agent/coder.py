@@ -1,11 +1,10 @@
 """代码手 Agent — 生成并执行求解代码"""
 
-import re
 import json
+import re
 from typing import Any
 
-from .base import BaseAgent
-
+from .base import BaseAgent, with_feedback
 
 CODER_PROMPT = """你是一位精通数值计算和科学编程的工程师（Coder）。
 根据数学模型，生成可执行的求解代码。
@@ -32,7 +31,6 @@ CODE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
 
 
 class CoderAgent(BaseAgent):
-
     MAX_RETRIES = 3  # 代码执行失败时自动修复次数
 
     @property
@@ -50,6 +48,7 @@ class CoderAgent(BaseAgent):
             f"## 问题分析\n{json.dumps(analysis, ensure_ascii=False, indent=2)}\n\n"
             f"## 数学模型\n{json.dumps(model, ensure_ascii=False, indent=2)}"
         )
+        user_msg = with_feedback(user_msg, context.get("feedback", ""))
         resp = await self.chat(user_msg)
 
         code = self._extract_code(resp.content)
@@ -57,16 +56,16 @@ class CoderAgent(BaseAgent):
         # 可选：执行代码并自动修复
         result = None
         if sandbox and code:
-            for attempt in range(self.MAX_RETRIES):
+            for _attempt in range(self.MAX_RETRIES):
                 exec_result = await sandbox.run(code, language)
-                if exec_result.get("success"):
+                if exec_result.success:
                     result = exec_result
                     break
                 # 修复
                 fix_msg = (
                     f"代码执行失败，请修复：\n\n"
-                    f"## 错误信息\n{exec_result.get('stderr', '')}\n"
-                    f"## 标准输出\n{exec_result.get('stdout', '')}\n\n"
+                    f"## 错误信息\n{exec_result.stderr or ''}\n"
+                    f"## 标准输出\n{exec_result.stdout or ''}\n\n"
                     f"请输出修复后的完整代码。"
                 )
                 fix_resp = await self.chat(fix_msg)

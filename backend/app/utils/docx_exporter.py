@@ -8,28 +8,36 @@ Markdown → Word (.docx) 转换器
 
 from __future__ import annotations
 
-import re
 import io
+import logging
 import os
+import re
 import unicodedata
+
 from docx import Document
-from docx.shared import Pt, Cm, RGBColor, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Inches, Pt, RGBColor
+
+from app.utils.paper_style import FONTS as _F
+from app.utils.paper_style import SIZES as _S
+
+logger = logging.getLogger(__name__)
 
 # ── XML 安全工具 ──────────────────────────────────────────
 _XML_ILLEGAL = re.compile(
-    "[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F"
-    "\U0001FFFE-\U0001FFFF\U0002FFFE-\U0002FFFF"
-    "\U0003FFFE-\U0003FFFF\U0004FFFE-\U0004FFFF"
-    "\U0005FFFE-\U0005FFFF\U0006FFFE-\U0006FFFF"
-    "\U0007FFFE-\U0007FFFF\U0008FFFE-\U0008FFFF"
-    "\U0009FFFE-\U0009FFFF\U000AFFFE-\U000AFFFF"
-    "\U000BFFFE-\U000BFFFF\U000CFFFE-\U000CFFFF"
-    "\U000DFFFE-\U000DFFFF\U000EFFFE-\U000EFFFF"
-    "\U000FFFFE-\U000FFFFF\U0010FFFE-\U0010FFFF]"
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f"
+    "\U0001fffe-\U0001ffff\U0002fffe-\U0002ffff"
+    "\U0003fffe-\U0003ffff\U0004fffe-\U0004ffff"
+    "\U0005fffe-\U0005ffff\U0006fffe-\U0006ffff"
+    "\U0007fffe-\U0007ffff\U0008fffe-\U0008ffff"
+    "\U0009fffe-\U0009ffff\U000afffe-\U000affff"
+    "\U000bfffe-\U000bffff\U000cfffe-\U000cffff"
+    "\U000dfffe-\U000dffff\U000efffe-\U000effff"
+    "\U000ffffe-\U000fffff\U0010fffe-\U0010ffff]"
 )
+
 
 def _sanitize(text: str) -> str:
     """移除 XML 不兼容字符"""
@@ -44,8 +52,10 @@ def _sanitize(text: str) -> str:
         cleaned.append(ch)
     return "".join(cleaned)
 
+
 def _safe_run(paragraph, text: str):
     return paragraph.add_run(_sanitize(text))
+
 
 # ── 正则模式 ──────────────────────────────────────────────
 RE_HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
@@ -64,20 +74,24 @@ RE_ITALIC = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
 RE_INLINE_CODE = re.compile(r"`([^`]+)`")
 RE_INLINE_MATH = re.compile(r"(?<!\$)\$(?!\$)(.+?)(?<!\$)\$(?!\$)")
 
-# ── 统一样式（从 paper_style 导入）──────────────────────
-from app.utils.paper_style import get_style, FONTS as _F, SIZES as _S, PARAGRAPH as _P, HEADING as _H, TABLE as _T, CODE as _C
-
 FONT_FAMILY = _F["body"]
 FONT_FAMILY_ASIAN = _F["body_cjk"]
 CODE_FONT = _F["code"][0]
 MATH_FONT = _F["math"]
 
 FONT_SIZES = {
-    "h1": Pt(_S["h1"]), "h2": Pt(_S["h2"]), "h3": Pt(_S["h3"]),
-    "h4": Pt(12), "h5": Pt(11), "h6": Pt(10.5),
-    "body": Pt(_S["body"]), "code": Pt(_S["code"]),
-    "math": Pt(_S["math"]), "table": Pt(_S["table"]),
+    "h1": Pt(_S["h1"]),
+    "h2": Pt(_S["h2"]),
+    "h3": Pt(_S["h3"]),
+    "h4": Pt(12),
+    "h5": Pt(11),
+    "h6": Pt(10.5),
+    "body": Pt(_S["body"]),
+    "code": Pt(_S["code"]),
+    "math": Pt(_S["math"]),
+    "table": Pt(_S["table"]),
 }
+
 
 def _set_font(run, name=FONT_FAMILY, size=None, bold=False, italic=False, color=None):
     run.font.name = name
@@ -98,117 +112,207 @@ def _set_font(run, name=FONT_FAMILY, size=None, bold=False, italic=False, color=
             rFonts = OxmlElement("w:rFonts")
             rPr.append(rFonts)
         rFonts.set(qn("w:eastAsia"), FONT_FAMILY_ASIAN)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("中文字体设置失败: %s", e)
+
 
 def _add_math_run(paragraph, text: str):
     run = _safe_run(paragraph, text)
     _set_font(run, MATH_FONT, FONT_SIZES["math"], italic=True)
     return run
 
+
 def _add_code_run(paragraph, text: str):
     run = _safe_run(paragraph, text)
     _set_font(run, CODE_FONT, FONT_SIZES["code"], color=RGBColor(0x1A, 0x1A, 0x2E))
     return run
+
 
 def _add_normal_run(paragraph, text: str):
     run = _safe_run(paragraph, text)
     _set_font(run, FONT_FAMILY, FONT_SIZES["body"])
     return run
 
+
 # ── LaTeX 数学清洗 ─────────────────────────────────────────
 
 # LaTeX 命令 → Unicode 映射表（按长度降序，长命令优先匹配）
 _LATEX_SYMBOLS = [
-    ("\\longrightarrow", "⟶"), ("\\longleftarrow", "⟵"),
-    ("\\Longrightarrow", "⟹"), ("\\Longleftarrow", "⟸"),
-    ("\\leftrightarrow", "↔"), ("\\Leftrightarrow", "⇔"),
-    ("\\Rightarrow", "⇒"), ("\\Leftarrow", "⇐"),
-    ("\\rightarrow", "→"), ("\\leftarrow", "←"),
-    ("\\uparrow", "↑"), ("\\downarrow", "↓"),
-    ("\\varepsilon", "ε"), ("\\varnothing", "∅"),
-    ("\\boldsymbol", ""), ("\\mathbf", ""),
-    ("\\mathrm", ""), ("\\mathit", ""),
-    ("\\mathbb", ""), ("\\mathcal", ""),
-    ("\\mathfrak", ""), ("\\mathsf", ""),
-    ("\\mathtt", ""), ("\\mathscr", ""),
-    ("\\partial", "∂"), ("\\infty", "∞"),
-    ("\\nabla", "∇"), ("\\Delta", "Δ"),
-    ("\\approx", "≈"), ("\\equiv", "≡"),
-    ("\\neq", "≠"), ("\\propto", "∝"),
-    ("\\leq", "≤"), ("\\geq", "≥"),
-    ("\\ll", "≪"), ("\\gg", "≫"),
-    ("\\sim", "∼"), ("\\simeq", "≃"),
-    ("\\cdot", "·"), ("\\cdots", "⋯"),
-    ("\\vdots", "⋮"), ("\\ddots", "⋱"),
-    ("\\times", "×"), ("\\div", "÷"),
-    ("\\pm", "±"), ("\\mp", "∓"),
-    ("\\circ", "∘"), ("\\bullet", "•"),
-    ("\\oplus", "⊕"), ("\\otimes", "⊗"),
-    ("\\subset", "⊂"), ("\\supset", "⊃"),
-    ("\\subseteq", "⊆"), ("\\supseteq", "⊇"),
-    ("\\in", "∈"), ("\\notin", "∉"),
-    ("\\forall", "∀"), ("\\exists", "∃"),
-    ("\\emptyset", "∅"), ("\\varnothing", "∅"),
-    ("\\cup", "∪"), ("\\cap", "∩"),
-    ("\\setminus", "\\"), ("\\mid", "|"),
-    ("\\alpha", "α"), ("\\beta", "β"),
-    ("\\gamma", "γ"), ("\\delta", "δ"),
-    ("\\epsilon", "ε"), ("\\zeta", "ζ"),
-    ("\\eta", "η"), ("\\theta", "θ"),
-    ("\\iota", "ι"), ("\\kappa", "κ"),
-    ("\\lambda", "λ"), ("\\mu", "μ"),
-    ("\\nu", "ν"), ("\\xi", "ξ"),
-    ("\\pi", "π"), ("\\rho", "ρ"),
-    ("\\sigma", "σ"), ("\\tau", "τ"),
-    ("\\upsilon", "υ"), ("\\phi", "φ"),
-    ("\\chi", "χ"), ("\\psi", "ψ"),
+    ("\\longrightarrow", "⟶"),
+    ("\\longleftarrow", "⟵"),
+    ("\\Longrightarrow", "⟹"),
+    ("\\Longleftarrow", "⟸"),
+    ("\\leftrightarrow", "↔"),
+    ("\\Leftrightarrow", "⇔"),
+    ("\\Rightarrow", "⇒"),
+    ("\\Leftarrow", "⇐"),
+    ("\\rightarrow", "→"),
+    ("\\leftarrow", "←"),
+    ("\\uparrow", "↑"),
+    ("\\downarrow", "↓"),
+    ("\\varepsilon", "ε"),
+    ("\\varnothing", "∅"),
+    ("\\boldsymbol", ""),
+    ("\\mathbf", ""),
+    ("\\mathrm", ""),
+    ("\\mathit", ""),
+    ("\\mathbb", ""),
+    ("\\mathcal", ""),
+    ("\\mathfrak", ""),
+    ("\\mathsf", ""),
+    ("\\mathtt", ""),
+    ("\\mathscr", ""),
+    ("\\partial", "∂"),
+    ("\\infty", "∞"),
+    ("\\nabla", "∇"),
+    ("\\Delta", "Δ"),
+    ("\\approx", "≈"),
+    ("\\equiv", "≡"),
+    ("\\neq", "≠"),
+    ("\\propto", "∝"),
+    ("\\leq", "≤"),
+    ("\\geq", "≥"),
+    ("\\ll", "≪"),
+    ("\\gg", "≫"),
+    ("\\sim", "∼"),
+    ("\\simeq", "≃"),
+    ("\\cdot", "·"),
+    ("\\cdots", "⋯"),
+    ("\\vdots", "⋮"),
+    ("\\ddots", "⋱"),
+    ("\\times", "×"),
+    ("\\div", "÷"),
+    ("\\pm", "±"),
+    ("\\mp", "∓"),
+    ("\\circ", "∘"),
+    ("\\bullet", "•"),
+    ("\\oplus", "⊕"),
+    ("\\otimes", "⊗"),
+    ("\\subset", "⊂"),
+    ("\\supset", "⊃"),
+    ("\\subseteq", "⊆"),
+    ("\\supseteq", "⊇"),
+    ("\\in", "∈"),
+    ("\\notin", "∉"),
+    ("\\forall", "∀"),
+    ("\\exists", "∃"),
+    ("\\emptyset", "∅"),
+    ("\\varnothing", "∅"),
+    ("\\cup", "∪"),
+    ("\\cap", "∩"),
+    ("\\setminus", "\\"),
+    ("\\mid", "|"),
+    ("\\alpha", "α"),
+    ("\\beta", "β"),
+    ("\\gamma", "γ"),
+    ("\\delta", "δ"),
+    ("\\epsilon", "ε"),
+    ("\\zeta", "ζ"),
+    ("\\eta", "η"),
+    ("\\theta", "θ"),
+    ("\\iota", "ι"),
+    ("\\kappa", "κ"),
+    ("\\lambda", "λ"),
+    ("\\mu", "μ"),
+    ("\\nu", "ν"),
+    ("\\xi", "ξ"),
+    ("\\pi", "π"),
+    ("\\rho", "ρ"),
+    ("\\sigma", "σ"),
+    ("\\tau", "τ"),
+    ("\\upsilon", "υ"),
+    ("\\phi", "φ"),
+    ("\\chi", "χ"),
+    ("\\psi", "ψ"),
     ("\\omega", "ω"),
-    ("\\Gamma", "Γ"), ("\\Theta", "Θ"),
-    ("\\Lambda", "Λ"), ("\\Xi", "Ξ"),
-    ("\\Pi", "Π"), ("\\Sigma", "Σ"),
-    ("\\Upsilon", "Υ"), ("\\Phi", "Φ"),
-    ("\\Psi", "Ψ"), ("\\Omega", "Ω"),
-    ("\\sum", "Σ"), ("\\prod", "∏"),
-    ("\\int", "∫"), ("\\oint", "∮"),
-    ("\\hat{", ""), ("\\bar{", ""),
-    ("\\tilde{", ""), ("\\vec{", ""),
-    ("\\dot{", ""), ("\\ddot{", ""),
-    ("\\sqrt", "√"), ("\\log", "log"),
-    ("\\ln", "ln"), ("\\sin", "sin"),
-    ("\\cos", "cos"), ("\\tan", "tan"),
-    ("\\lim", "lim"), ("\\max", "max"),
-    ("\\min", "min"), ("\\sup", "sup"),
-    ("\\inf", "inf"), ("\\arg", "arg"),
-    ("\\gcd", "gcd"), ("\\det", "det"),
-    ("\\dim", "dim"), ("\\hom", "hom"),
-    ("\\ker", "ker"), ("\\Pr", "Pr"),
-    ("\\text", ""), ("\\frac", ""),
-    ("\\left", ""), ("\\right", ""),
-    ("\\ge", "≥"), ("\\le", "≤"),
-    ("\\lVert", "‖"), ("\\rVert", "‖"),
-    ("\\langle", "⟨"), ("\\rangle", "⟩"),
-    ("\\lfloor", "⌊"), ("\\rfloor", "⌋"),
-    ("\\lceil", "⌈"), ("\\rceil", "⌉"),
-    ("\\quad", "  "), ("\\qquad", "    "),
-    ("\\to", "→"), ("\\gets", "←"),
-    ("\\mapsto", "↦"), ("\\iff", "⟺"),
-    ("\\neg", "¬"), ("\\wedge", "∧"),
-    ("\\vee", "∨"), ("\\vdash", "⊢"),
+    ("\\Gamma", "Γ"),
+    ("\\Theta", "Θ"),
+    ("\\Lambda", "Λ"),
+    ("\\Xi", "Ξ"),
+    ("\\Pi", "Π"),
+    ("\\Sigma", "Σ"),
+    ("\\Upsilon", "Υ"),
+    ("\\Phi", "Φ"),
+    ("\\Psi", "Ψ"),
+    ("\\Omega", "Ω"),
+    ("\\sum", "Σ"),
+    ("\\prod", "∏"),
+    ("\\int", "∫"),
+    ("\\oint", "∮"),
+    ("\\hat{", ""),
+    ("\\bar{", ""),
+    ("\\tilde{", ""),
+    ("\\vec{", ""),
+    ("\\dot{", ""),
+    ("\\ddot{", ""),
+    ("\\sqrt", "√"),
+    ("\\log", "log"),
+    ("\\ln", "ln"),
+    ("\\sin", "sin"),
+    ("\\cos", "cos"),
+    ("\\tan", "tan"),
+    ("\\lim", "lim"),
+    ("\\max", "max"),
+    ("\\min", "min"),
+    ("\\sup", "sup"),
+    ("\\inf", "inf"),
+    ("\\arg", "arg"),
+    ("\\gcd", "gcd"),
+    ("\\det", "det"),
+    ("\\dim", "dim"),
+    ("\\hom", "hom"),
+    ("\\ker", "ker"),
+    ("\\Pr", "Pr"),
+    ("\\text", ""),
+    ("\\frac", ""),
+    ("\\left", ""),
+    ("\\right", ""),
+    ("\\ge", "≥"),
+    ("\\le", "≤"),
+    ("\\lVert", "‖"),
+    ("\\rVert", "‖"),
+    ("\\langle", "⟨"),
+    ("\\rangle", "⟩"),
+    ("\\lfloor", "⌊"),
+    ("\\rfloor", "⌋"),
+    ("\\lceil", "⌈"),
+    ("\\rceil", "⌉"),
+    ("\\quad", "  "),
+    ("\\qquad", "    "),
+    ("\\to", "→"),
+    ("\\gets", "←"),
+    ("\\mapsto", "↦"),
+    ("\\iff", "⟺"),
+    ("\\neg", "¬"),
+    ("\\wedge", "∧"),
+    ("\\vee", "∨"),
+    ("\\vdash", "⊢"),
     ("\\|", "‖"),
-    ("\\dashv", "⊣"), ("\\models", "⊨"),
-    ("\\perp", "⊥"), ("\\parallel", "∥"),
-    ("\\angle", "∠"), ("\\triangle", "△"),
-    ("\\square", "□"), ("\\diamond", "◇"),
-    ("\\star", "★"), ("\\ast", "∗"),
-    ("\\ell", "ℓ"), ("\\hbar", "ħ"),
-    ("\\imath", "ı"), ("\\jmath", "ȷ"),
+    ("\\dashv", "⊣"),
+    ("\\models", "⊨"),
+    ("\\perp", "⊥"),
+    ("\\parallel", "∥"),
+    ("\\angle", "∠"),
+    ("\\triangle", "△"),
+    ("\\square", "□"),
+    ("\\diamond", "◇"),
+    ("\\star", "★"),
+    ("\\ast", "∗"),
+    ("\\ell", "ℓ"),
+    ("\\hbar", "ħ"),
+    ("\\imath", "ı"),
+    ("\\jmath", "ȷ"),
     # 转义序列
-    ("\\{", "{"), ("\\}", "}"),
-    ("\\_", "_"), ("\\$", "$"),
-    ("\\&", "&"), ("\\%", "%"),
-    ("\\#", "#"), ("\\\\", "\n"),
+    ("\\{", "{"),
+    ("\\}", "}"),
+    ("\\_", "_"),
+    ("\\$", "$"),
+    ("\\&", "&"),
+    ("\\%", "%"),
+    ("\\#", "#"),
+    ("\\\\", "\n"),
 ]
+
 
 def _parse_frac(s: str, start: int) -> tuple[str, int]:
     """解析 \\frac{num}{den} → (num)/(den)"""
@@ -230,7 +334,7 @@ def _parse_frac(s: str, start: int) -> tuple[str, int]:
         elif s[i] == "}":
             depth -= 1
         i += 1
-    num = s[num_start:i-1]
+    num = s[num_start : i - 1]
     # 跳过空白
     while i < len(s) and s[i] in " \t":
         i += 1
@@ -246,15 +350,16 @@ def _parse_frac(s: str, start: int) -> tuple[str, int]:
         elif s[i] == "}":
             depth -= 1
         i += 1
-    den = s[den_start:i-1]
+    den = s[den_start : i - 1]
     return f"({num})/({den})", i
+
 
 def _replace_sqrt(text: str) -> str:
     """将 \\sqrt{...} 替换为 √(...)，正确匹配花括号嵌套"""
     result = []
     i = 0
     while i < len(text):
-        if text[i:i+5] == "\\sqrt" and i+5 < len(text):
+        if text[i : i + 5] == "\\sqrt" and i + 5 < len(text):
             j = i + 5
             # 跳过空白
             while j < len(text) and text[j] in " \t":
@@ -269,13 +374,14 @@ def _replace_sqrt(text: str) -> str:
                     elif text[k] == "}":
                         depth -= 1
                     k += 1
-                inner = text[j+1:k-1]
+                inner = text[j + 1 : k - 1]
                 result.append(f"√({inner})")
                 i = k
                 continue
         result.append(text[i])
         i += 1
     return "".join(result)
+
 
 def _clean_math(text: str) -> str:
     """将 LaTeX 数学公式转为可读的 Unicode 文本"""
@@ -313,14 +419,18 @@ def _clean_math(text: str) -> str:
     # 移除孤立的 \left \right 残留
     text = text.replace("\\left", "").replace("\\right", "")
     # 修复词间粘连: argmin → arg min, max∑ → max ∑ 等
-    text = re.sub(r"(arg|max|min|lim|log|ln|sin|cos|tan|sup|inf|det|gcd)([a-zA-Zα-ωΑ-Ω∑∏∫])", r"\1 \2", text)
+    text = re.sub(
+        r"(arg|max|min|lim|log|ln|sin|cos|tan|sup|inf|det|gcd)([a-zA-Zα-ωΑ-Ω∑∏∫])", r"\1 \2", text
+    )
     # 清理多余空白
     text = re.sub(r"\s+", " ", text).strip()
 
     return text
 
+
 def _unwrap_simple_braces(text: str) -> str:
     """智能处理花括号：保留上/下标结构，移除无意义的单元素括号"""
+
     # 处理 _{...} 和 ^{...} 模式
     def _process_subscript(m):
         inner = m.group(1)
@@ -343,10 +453,13 @@ def _unwrap_simple_braces(text: str) -> str:
     text = text.replace("{", "").replace("}", "")
     return text
 
+
 # ── 格式化文本辅助（递归解析内联格式，叠加外层样式） ────
 
-def _add_formatted_text(paragraph, text: str, bold=False, italic=False,
-                        color=None, underline=False, project_dir=None):
+
+def _add_formatted_text(
+    paragraph, text: str, bold=False, italic=False, color=None, underline=False, project_dir=None
+):
     """将文本追加到段落，支持内联 $...$ 公式和 `...` 代码，并叠加外层样式"""
     if not text:
         return
@@ -398,6 +511,7 @@ def _add_formatted_text(paragraph, text: str, bold=False, italic=False,
 
 # ── 内联解析 ──────────────────────────────────────────────
 
+
 def _parse_inline(paragraph, text: str, project_dir: str = None):
     """解析内联 Markdown 格式并追加到段落"""
     if not text:
@@ -431,10 +545,12 @@ def _parse_inline(paragraph, text: str, project_dir: str = None):
                         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
                         i += m.end()
                         continue
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug("图片嵌入失败，使用文字占位: %s", e)
             run = _safe_run(paragraph, f"[图: {alt_text or img_path}]")
-            _set_font(run, FONT_FAMILY, FONT_SIZES["body"], italic=True, color=RGBColor(0x88, 0x88, 0x88))
+            _set_font(
+                run, FONT_FAMILY, FONT_SIZES["body"], italic=True, color=RGBColor(0x88, 0x88, 0x88)
+            )
             i += m.end()
             continue
 
@@ -442,7 +558,13 @@ def _parse_inline(paragraph, text: str, project_dir: str = None):
         m = RE_LINK.match(remaining)
         if m:
             flush_buf()
-            _add_formatted_text(paragraph, m.group(1), color=RGBColor(0x00, 0x66, 0xCC), underline=True, project_dir=project_dir)
+            _add_formatted_text(
+                paragraph,
+                m.group(1),
+                color=RGBColor(0x00, 0x66, 0xCC),
+                underline=True,
+                project_dir=project_dir,
+            )
             i += m.end()
             continue
 
@@ -486,6 +608,7 @@ def _parse_inline(paragraph, text: str, project_dir: str = None):
 
     flush_buf()
 
+
 def _resolve_image_path(img_path: str, project_dir: str) -> str | None:
     """解析图片路径，返回文件系统中的绝对路径"""
     # 去掉可能的 URL 前缀
@@ -508,7 +631,9 @@ def _resolve_image_path(img_path: str, project_dir: str) -> str | None:
             return p
     return None
 
+
 # ── 块级元素 ──────────────────────────────────────────────
+
 
 def _add_paragraph(doc, text, style=None, project_dir=None):
     p = doc.add_paragraph(style=style)
@@ -520,6 +645,7 @@ def _add_paragraph(doc, text, style=None, project_dir=None):
     if text:
         _parse_inline(p, text, project_dir)
     return p
+
 
 def _apply_three_line_table(table):
     """将表格改为三线表样式（顶底粗线 + 表头细线）"""
@@ -584,6 +710,7 @@ def _add_code_block(doc, lines):
     # 代码块后空行
     doc.add_paragraph()
 
+
 def _add_table(doc, rows):
     if not rows:
         return
@@ -611,6 +738,7 @@ def _add_table(doc, rows):
                         _set_font(run, FONT_FAMILY, FONT_SIZES["table"])
     doc.add_paragraph()
 
+
 def _parse_table_row(line: str) -> list[str]:
     line = line.strip()
     if line.startswith("|"):
@@ -618,6 +746,7 @@ def _parse_table_row(line: str) -> list[str]:
     if line.endswith("|"):
         line = line[:-1]
     return [cell.strip() for cell in line.split("|")]
+
 
 def _handle_standalone_image(line: str, doc, project_dir: str) -> bool:
     """处理独立行图片 ![alt](path)，返回 True 表示已处理"""
@@ -639,10 +768,12 @@ def _handle_standalone_image(line: str, doc, project_dir: str) -> bool:
                     cap = doc.add_paragraph()
                     cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     cap_run = _safe_run(cap, alt)
-                    _set_font(cap_run, FONT_FAMILY, Pt(9), italic=True, color=RGBColor(0x66, 0x66, 0x66))
+                    _set_font(
+                        cap_run, FONT_FAMILY, Pt(9), italic=True, color=RGBColor(0x66, 0x66, 0x66)
+                    )
                 return True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("图表标题嵌入失败: %s", e)
     # 无法嵌入 → 保留文本说明
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -650,10 +781,13 @@ def _handle_standalone_image(line: str, doc, project_dir: str) -> bool:
     _set_font(run, FONT_FAMILY, FONT_SIZES["body"], italic=True, color=RGBColor(0x88, 0x88, 0x88))
     return True
 
+
 # ── 主转换函数 ────────────────────────────────────────────
 
-def markdown_to_docx(markdown_text: str, title: str = "数学建模论文",
-                     project_dir: str = None) -> bytes:
+
+def markdown_to_docx(
+    markdown_text: str, title: str = "数学建模论文", project_dir: str = None
+) -> bytes:
     """将 Markdown 论文转换为 .docx 字节流"""
     doc = Document()
 
@@ -665,8 +799,8 @@ def markdown_to_docx(markdown_text: str, title: str = "数学建模论文",
     style.paragraph_format.space_after = Pt(6)
     try:
         style.element.rPr.rFonts.set(qn("w:eastAsia"), FONT_FAMILY_ASIAN)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("中文字体设置失败: %s", e)
 
     for level in range(1, 5):
         name = f"Heading {level}"
@@ -764,8 +898,8 @@ def markdown_to_docx(markdown_text: str, title: str = "数学建模论文",
                 bottom.set(qn("w:color"), "999999")
                 pBdr.append(bottom)
                 pPr.append(pBdr)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("段落边框设置失败: %s", e)
             i += 1
             continue
 
@@ -779,8 +913,13 @@ def markdown_to_docx(markdown_text: str, title: str = "数学建模论文",
                 if level == 1:
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 for run in p.runs:
-                    _set_font(run, FONT_FAMILY, FONT_SIZES.get(f"h{level}", Pt(12)),
-                              bold=True, color=RGBColor(0x00, 0x00, 0x00))
+                    _set_font(
+                        run,
+                        FONT_FAMILY,
+                        FONT_SIZES.get(f"h{level}", Pt(12)),
+                        bold=True,
+                        color=RGBColor(0x00, 0x00, 0x00),
+                    )
             i += 1
             continue
 

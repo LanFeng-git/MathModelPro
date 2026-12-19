@@ -11,7 +11,7 @@ const upcomingComps = ref<any[]>([])
 onMounted(async () => {
   const status = await checkApiConfig()
   needsSetup.value = !status.configured
-  try { const r = await service.get('/api/v1/competitions/upcoming/list'); upcomingComps.value = (r.data.competitions || []).slice(0, 4) } catch {}
+  try { const r = await service.get('/api/v1/competitions/upcoming/list'); upcomingComps.value = (r.data.competitions || []).slice(0, 4) } catch (e) { console.warn('竞赛日历加载失败（首页）:', e) }
 })
 
 const features = [

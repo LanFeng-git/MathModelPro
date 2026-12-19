@@ -1,26 +1,29 @@
-"""任务管理 API — 使用 SQLite 持久化"""
+"""任务管理 API（V1，已弃用）— 前端已全部切到 V2，此文件仅保留向后兼容"""
 
-import os
-import re
-import uuid
-import json
-import io
-import zipfile
-import shutil
 import asyncio
+import io
+import json
+import logging
+import os
+import shutil
+import uuid
+import zipfile
 from datetime import datetime
-from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from app.services.redis_manager import redis_manager
-from app.models.database import TaskDB, SessionLocal, get_db
-from app.core.engine.workflow import WorkflowEngine
-from app.utils.docx_exporter import markdown_to_docx
-from loguru import logger
-from app._paths import PROJECT_ROOT, data_dir, project_dir
 
+from app._paths import PROJECT_ROOT, data_dir
+from app.api.file_safety import read_upload_or_error
+from app.core.engine.workflow import WorkflowEngine
+from app.models.database import SessionLocal, TaskDB
+from app.services.redis_manager import redis_manager
+from app.utils.docx_exporter import markdown_to_docx
+
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # 跟踪正在运行的后台任务（用于暂停/取消）
@@ -28,13 +31,12 @@ _running_tasks: dict[str, asyncio.Task] = {}
 
 
 class UpdateTaskRequest(BaseModel):
-    name: Optional[str] = None
-    status: Optional[str] = None
+    name: str | None = None
+    status: str | None = None
 
 
 def get_llm_config():
     """从配置读取 LLM 配置 + 图表管线等完整配置"""
-    import json
     from app.utils.llm_config import load_llm_config
 
     # 基础 LLM 配置
@@ -43,17 +45,18 @@ def get_llm_config():
     # 合并 config.json 中的图表管线配置（使用统一路径）
     config_path = data_dir("config.json")
     try:
-        full_config = json.loads(open(config_path, encoding="utf-8").read())
+        with open(config_path, encoding="utf-8") as config_file:
+            full_config = json.loads(config_file.read())
         config["chart_pipeline_enabled"] = full_config.get("chart_pipeline_enabled", True)
         config["chart_pipeline"] = full_config.get("chart_pipeline", [])
         config["model"] = full_config.get("model", {})
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("读取 chart_pipeline 配置失败: %s", e)
 
     return config
 
 
-def _task_to_dict(task: TaskDB) -> Dict[str, Any]:
+def _task_to_dict(task: TaskDB) -> dict[str, Any]:
     """将 ORM 对象转为字典"""
     return {
         "id": task.id,
@@ -96,9 +99,11 @@ async def run_workflow_background(task_id: str):
                 t = db.query(TaskDB).filter(TaskDB.id == task_id).first()
                 if t:
                     # 【修复】复制 dict，避免 SQLAlchemy JSON 列原地修改不触发变更检测
-                    prog = dict(t.progress) if t.progress else {
-                        "analysis": 0, "modeling": 0, "coding": 0, "paper": 0, "overall": 0
-                    }
+                    prog = (
+                        dict(t.progress)
+                        if t.progress
+                        else {"analysis": 0, "modeling": 0, "coding": 0, "paper": 0, "overall": 0}
+                    )
                     if phase in prog:
                         prog[phase] = progress
                     phases = ["analysis", "modeling", "coding", "paper"]
@@ -118,21 +123,30 @@ async def run_workflow_background(task_id: str):
                 t = db.query(TaskDB).filter(TaskDB.id == task_id).first()
                 if t:
                     # 【修复】复制 dict，避免 SQLAlchemy JSON 列原地修改不触发变更检测
-                    agents = dict(t.agent_status) if t.agent_status else {
-                        "coordinator": "idle", "modeler": "idle", "coder": "idle", "writer": "idle"
-                    }
+                    agents = (
+                        dict(t.agent_status)
+                        if t.agent_status
+                        else {
+                            "coordinator": "idle",
+                            "modeler": "idle",
+                            "coder": "idle",
+                            "writer": "idle",
+                        }
+                    )
                     agents[agent] = "working" if level != "error" else "error"
                     t.agent_status = agents  # 赋新 dict
                     db.commit()
                 # 同时通过 Redis 推送日志给 WebSocket 客户端
-                asyncio.ensure_future(redis_manager.publish_message(
-                    task_id, {"content": message, "type": level, "agent": agent}
-                ))
+                asyncio.ensure_future(
+                    redis_manager.publish_message(
+                        task_id, {"content": message, "type": level, "agent": agent}
+                    )
+                )
             except Exception as e:
                 logger.warning(f"Log update failed: {e}")
 
         # 断点回调：每个阶段完成后保存检查点到数据库
-        async def on_checkpoint(checkpoint_data: Dict[str, Any]):
+        async def on_checkpoint(checkpoint_data: dict[str, Any]):
             try:
                 t = db.query(TaskDB).filter(TaskDB.id == task_id).first()
                 if t:
@@ -172,8 +186,13 @@ async def run_workflow_background(task_id: str):
                 task.checkpoint = result.get("_checkpoint", {})
                 task.updated_at = datetime.now()
                 db.commit()
-                logger.info(f"Task {task_id} paused at checkpoint: {result.get('_checkpoint', {}).get('completed_stages', [])}")
-                await redis_manager.publish_message(task_id, {"content": "任务已暂停，可从断点恢复", "type": "warning"})
+                logger.info(
+                    f"Task {task_id} paused at checkpoint: "
+                    f"{result.get('_checkpoint', {}).get('completed_stages', [])}"
+                )
+                await redis_manager.publish_message(
+                    task_id, {"content": "任务已暂停，可从断点恢复", "type": "warning"}
+                )
                 return
 
             base_dir = PROJECT_ROOT
@@ -191,10 +210,13 @@ async def run_workflow_background(task_id: str):
                     logger.info(f"图片已复制: {fname} -> project/{task_id}/")
 
             task.status = "completed"
-            task.paper_content = result.get("paper", {}).get("content", "")
-            task.code = result.get("code", {}).get("code", "")
+            task.paper_content = (result.get("paper") or {}).get("content", "")
+            task.code = (result.get("code") or {}).get("code", "")
             task.figures = figure_names
             task.literature = result.get("literature", [])
+            task.token_usage = result.get(
+                "token_usage", task.token_usage or {}
+            )  # 保存 LLM token 统计
             task.checkpoint = {}  # 清除断点（任务已完成）
             task.updated_at = datetime.now()
             task.completed_at = datetime.now()
@@ -215,16 +237,18 @@ async def run_workflow_background(task_id: str):
         # 任务被取消（暂停），状态已在 result 处理中更新
         logger.info(f"Task {task_id} cancelled (paused)")
     except Exception as e:
+        import traceback
+
         logger.error(f"Workflow failed for task {task_id}: {e}")
+        logger.error(f"Full traceback:\n{traceback.format_exc()}")
         try:
             task = db.query(TaskDB).filter(TaskDB.id == task_id).first()
             if task:
                 task.status = "failed"
                 task.updated_at = datetime.now()
                 db.commit()
-        except Exception:
-            pass
-        await redis_manager.publish_message(task_id, {"content": f"任务失败: {str(e)}", "type": "error"})
+        except Exception as e:
+            logger.warning("更新任务失败状态时出错: %s", e)
     finally:
         # 清理任务跟踪
         _running_tasks.pop(task_id, None)
@@ -233,11 +257,12 @@ async def run_workflow_background(task_id: str):
 
 @router.post("/extract-text")
 async def extract_text_from_files(
-    files: List[UploadFile] = File(...),
+    files: list[UploadFile] = File(...),
 ):
     """从上传的文档中提取文本（预览，不创建任务）— 供前端拖拽上传后预览"""
     import tempfile
-    from app.utils.doc_parser import parse_uploaded_file, merge_extracted_texts
+
+    from app.utils.doc_parser import merge_extracted_texts, parse_uploaded_file
 
     results = []
     temp_dir = None
@@ -247,33 +272,38 @@ async def extract_text_from_files(
         for f in files:
             if not f.filename:
                 continue
-            ext = os.path.splitext(f.filename)[1].lower()
-            temp_path = os.path.join(temp_dir, f.filename)
+            filename, content = await read_upload_or_error(f)
+            ext = os.path.splitext(filename)[1].lower()
+            temp_path = os.path.join(temp_dir, filename)
 
-            content = await f.read()
             with open(temp_path, "wb") as wf:
                 wf.write(content)
 
             parsed = parse_uploaded_file(temp_path)
-            results.append({
-                "filename": f.filename,
-                "extension": ext,
-                "char_count": len(parsed["extracted_text"]),
-                "extracted_text": parsed["extracted_text"],
-                "error": parsed.get("error"),
-            })
+            results.append(
+                {
+                    "filename": filename,
+                    "extension": ext,
+                    "char_count": len(parsed["extracted_text"]),
+                    "extracted_text": parsed["extracted_text"],
+                    "error": parsed.get("error"),
+                }
+            )
 
         combined_text = merge_extracted_texts(results)
         return {
             "combined_text": combined_text,
             "results": results,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"文本提取失败: {e}")
-        raise HTTPException(status_code=500, detail=f"文本提取失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"文本提取失败: {str(e)}") from e
     finally:
         if temp_dir and os.path.exists(temp_dir):
             import shutil
+
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -285,10 +315,15 @@ async def create_task(
     language: str = Form(default="python"),
     template_id: str = Form(default="cumcm"),
     notes: str = Form(default=""),
-    files: List[UploadFile] = File(default=[]),
+    files: list[UploadFile] = File(default=[]),
 ):
     """创建任务并自动开始 — 支持 JSON 和 multipart/form-data（含文件上传）"""
-    from app.utils.doc_parser import parse_uploaded_file, merge_extracted_texts, TEXT_EXTRACT_EXTENSIONS
+    from app.utils.doc_parser import (
+        DATA_FILE_EXTENSIONS,
+        TEXT_EXTRACT_EXTENSIONS,
+        merge_extracted_texts,
+        parse_uploaded_file,
+    )
 
     task_id = str(uuid.uuid4())[:8]
 
@@ -297,36 +332,37 @@ async def create_task(
     extracted_texts: list[dict] = []
 
     if files:
-        work_dir = os.path.join(
-            PROJECT_ROOT,
-            "project", task_id
-        )
+        work_dir = os.path.join(PROJECT_ROOT, "project", task_id)
         os.makedirs(work_dir, exist_ok=True)
 
         for f in files:
             if f.filename:
-                content = await f.read()
-                file_path = os.path.join(work_dir, f.filename)
+                filename, content = await read_upload_or_error(f)
+                file_path = os.path.join(work_dir, filename)
                 with open(file_path, "wb") as wf:
                     wf.write(content)
-                file_names.append(f.filename)
+                file_names.append(filename)
 
-                # 如果是文档文件，提取文本
-                ext = os.path.splitext(f.filename)[1].lower()
-                if ext in TEXT_EXTRACT_EXTENSIONS:
+                # 如果是文档文件或数据文件，提取文本
+                ext = os.path.splitext(filename)[1].lower()
+                if ext in TEXT_EXTRACT_EXTENSIONS or ext in DATA_FILE_EXTENSIONS:
                     parsed = parse_uploaded_file(file_path)
                     extracted_texts.append(parsed)
-                    logger.info(f"文档解析: {f.filename} → {len(parsed['extracted_text'])} 字符"
-                                + (f", 错误: {parsed['error']}" if parsed.get('error') else ""))
+                    logger.info(
+                        f"文件解析: {filename} → {len(parsed['extracted_text'])} 字符"
+                        + (f", 错误: {parsed['error']}" if parsed.get("error") else "")
+                    )
 
         # 如果提取到文本且用户未手动填写 problem_text，则自动填充
         if extracted_texts and not problem_text.strip():
             problem_text = merge_extracted_texts(extracted_texts)
-            logger.info(f"从 {len(extracted_texts)} 个文档自动提取题目文本，共 {len(problem_text)} 字符")
+            logger.info(
+                f"从 {len(extracted_texts)} 个文件自动提取文本，共 {len(problem_text)} 字符"
+            )
         elif extracted_texts and problem_text.strip():
             # 用户已手动输入，将提取文本作为补充
             extracted_text = merge_extracted_texts(extracted_texts)
-            problem_text = problem_text + "\n\n---\n【从上传文档自动提取】\n" + extracted_text
+            problem_text = problem_text + "\n\n---\n【从上传文件自动提取】\n" + extracted_text
 
     db = SessionLocal()
     try:
@@ -336,11 +372,18 @@ async def create_task(
             description=description or f"文件: {', '.join(file_names)}" if file_names else "",
             problem_text=problem_text,
             language=language,
-            template_id="cumcm" if template_id.lower() in ("cumcm", "国赛", "china", "chinese") else template_id,
+            template_id="cumcm"
+            if template_id.lower() in ("cumcm", "国赛", "china", "chinese")
+            else template_id,
             notes=notes,
             status="running",
             progress={"analysis": 0, "modeling": 0, "coding": 0, "paper": 0, "overall": 0},
-            agent_status={"coordinator": "idle", "modeler": "idle", "coder": "idle", "writer": "idle"},
+            agent_status={
+                "coordinator": "idle",
+                "modeler": "idle",
+                "coder": "idle",
+                "writer": "idle",
+            },
             token_usage={"coordinator": 0, "modeler": 0, "coder": 0, "writer": 0, "total": 0},
             created_at=datetime.now(),
             updated_at=datetime.now(),
@@ -367,7 +410,7 @@ async def create_modeling_task(
     comp_template: str = Form(default="CHINA"),
     format_output: str = Form(default="Markdown"),
     notes: str = Form(default=""),
-    files: List[UploadFile] = File(default=[]),
+    files: list[UploadFile] = File(default=[]),
 ):
     """前端 UserStepper 提交建模任务（FormData 格式）"""
     task_id = str(uuid.uuid4())[:8]
@@ -375,18 +418,15 @@ async def create_modeling_task(
     # 保存上传文件到项目目录
     file_names = []
     if files:
-        work_dir = os.path.join(
-            PROJECT_ROOT,
-            "project", task_id
-        )
+        work_dir = os.path.join(PROJECT_ROOT, "project", task_id)
         os.makedirs(work_dir, exist_ok=True)
         for f in files:
             if f.filename:
-                content = await f.read()
-                file_path = os.path.join(work_dir, f.filename)
+                filename, content = await read_upload_or_error(f)
+                file_path = os.path.join(work_dir, filename)
                 with open(file_path, "wb") as wf:
                     wf.write(content)
-                file_names.append(f.filename)
+                file_names.append(filename)
 
     db = SessionLocal()
     try:
@@ -400,7 +440,12 @@ async def create_modeling_task(
             notes=notes,
             status="running",
             progress={"analysis": 0, "modeling": 0, "coding": 0, "paper": 0, "overall": 0},
-            agent_status={"coordinator": "idle", "modeler": "idle", "coder": "idle", "writer": "idle"},
+            agent_status={
+                "coordinator": "idle",
+                "modeler": "idle",
+                "coder": "idle",
+                "writer": "idle",
+            },
             token_usage={"coordinator": 0, "modeler": 0, "coder": 0, "writer": 0, "total": 0},
             created_at=datetime.now(),
             updated_at=datetime.now(),
@@ -719,7 +764,11 @@ async def create_example_task(example_id: str, source: str = ""):
     """从样例创建建模任务"""
     task_id = str(uuid.uuid4())[:8]
     examples = {
-        "1": "某工厂生产A、B两种产品，每件利润分别为4万元和3万元。A需1台机器加工2小时，B需1台机器加工1小时。每天机器可用8小时。求最大利润的生产方案。",
+        "1": (
+            "某工厂生产A、B两种产品，每件利润分别为4万元和3万元。"
+            "A需1台机器加工2小时，B需1台机器加工1小时。"
+            "每天机器可用8小时。求最大利润的生产方案。"
+        ),
         "2": "分析某城市过去10年的PM2.5数据，预测未来3年趋势。",
         "3": "设计最优物流配送路线，使总运输成本最小。",
     }
@@ -736,7 +785,12 @@ async def create_example_task(example_id: str, source: str = ""):
             template_id="cumcm",
             status="running",
             progress={"analysis": 0, "modeling": 0, "coding": 0, "paper": 0, "overall": 0},
-            agent_status={"coordinator": "idle", "modeler": "idle", "coder": "idle", "writer": "idle"},
+            agent_status={
+                "coordinator": "idle",
+                "modeler": "idle",
+                "coder": "idle",
+                "writer": "idle",
+            },
             token_usage={"coordinator": 0, "modeler": 0, "coder": 0, "writer": 0, "total": 0},
             created_at=datetime.now(),
             updated_at=datetime.now(),
@@ -756,19 +810,14 @@ async def create_example_task(example_id: str, source: str = ""):
 @router.get("/status")
 async def get_service_status():
     """获取后端和 Redis 服务状态"""
-    redis_status = "disconnected"
     try:
         await redis_manager.get("health_check")
-        redis_status = "connected"
-    except Exception:
-        pass
-    return {
-        "backend": {"status": "ok", "message": "MathModelPro 运行中"},
-        "redis": {"status": redis_status, "message": "正常" if redis_status == "connected" else "使用内存模式"},
-    }
+    except Exception as e:
+        logger.debug("Redis 健康检查失败（可能未启用）: %s", e)
 
 
 # ── 通用端点 ────────────────────────────────────────────────
+
 
 @router.get("/")
 async def root():
@@ -814,11 +863,12 @@ async def get_writer_seque(template: str = "cumcm"):
 
 # ── 打开工作目录 ────────────────────────────────────────────
 
+
 @router.get("/open_folder")
 async def open_folder(task_id: str):
     """在文件资源管理器中打开任务工作目录"""
-    import subprocess
     import platform
+    import subprocess
 
     base_dir = PROJECT_ROOT
     work_dir = os.path.join(base_dir, "project", task_id)
@@ -836,4 +886,4 @@ async def open_folder(task_id: str):
             subprocess.Popen(["xdg-open", work_dir])
         return {"message": "打开工作目录成功", "work_dir": work_dir}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"打开工作目录失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"打开工作目录失败: {str(e)}") from e

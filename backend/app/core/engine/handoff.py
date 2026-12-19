@@ -8,21 +8,25 @@
 """
 
 import asyncio
-from typing import Dict, Any, Optional, List, Callable
-from dataclasses import dataclass, field
-from enum import Enum
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
 from loguru import logger
 
 
-class FallbackStrategy(str, Enum):
-    SEQUENTIAL = "sequential"     # 按顺序尝试
-    PARALLEL = "parallel"          # 并行尝试，取最快成功的
-    ROUND_ROBIN = "round_robin"    # 轮询
+class FallbackStrategy(StrEnum):
+    SEQUENTIAL = "sequential"  # 按顺序尝试
+    PARALLEL = "parallel"  # 并行尝试，取最快成功的
+    ROUND_ROBIN = "round_robin"  # 轮询
 
 
 @dataclass
 class ModelConfig:
     """模型配置"""
+
     name: str
     api_key: str
     base_url: str = ""
@@ -35,6 +39,7 @@ class ModelConfig:
 @dataclass
 class HandoffEvent:
     """切换事件"""
+
     timestamp: str
     from_model: str
     to_model: str
@@ -49,8 +54,8 @@ class HandoffManager:
     """
 
     def __init__(self):
-        self.models: Dict[str, ModelConfig] = {}
-        self.history: List[HandoffEvent] = []
+        self.models: dict[str, ModelConfig] = {}
+        self.history: list[HandoffEvent] = []
         self.strategy = FallbackStrategy.SEQUENTIAL
 
     def register_model(self, config: ModelConfig):
@@ -62,7 +67,7 @@ class HandoffManager:
         """移除模型"""
         self.models.pop(name, None)
 
-    def _get_ordered_models(self) -> List[ModelConfig]:
+    def _get_ordered_models(self) -> list[ModelConfig]:
         """按优先级排序的模型列表"""
         return sorted(self.models.values(), key=lambda m: m.priority)
 
@@ -71,9 +76,9 @@ class HandoffManager:
         primary_model: str,
         task_fn: Callable,
         *args,
-        fallback_models: List[str] = None,
+        fallback_models: list[str] = None,
         **kwargs,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """执行任务，失败时自动切换到备用模型
 
         Args:
@@ -89,7 +94,7 @@ class HandoffManager:
             # 使用所有注册模型中优先级低于主模型的
             ordered = self._get_ordered_models()
             primary_idx = next((i for i, m in enumerate(ordered) if m.name == primary_model), -1)
-            fallback_models = [m.name for m in ordered[primary_idx + 1:]]
+            fallback_models = [m.name for m in ordered[primary_idx + 1 :]]
 
         # 构建尝试顺序
         attempt_models = [primary_model] + fallback_models
@@ -133,10 +138,11 @@ class HandoffManager:
                 except Exception as e:
                     last_error = e
                     logger.warning(
-                        f"模型 {model_name} 尝试 {retry + 1}/{model.max_retries} 失败: {str(e)[:200]}"
+                        f"模型 {model_name} 尝试 {retry + 1}/{model.max_retries} 失败: "
+                        f"{str(e)[:200]}"
                     )
                     if retry < model.max_retries - 1:
-                        await asyncio.sleep(2 ** retry)  # 指数退避
+                        await asyncio.sleep(2**retry)  # 指数退避
 
             # 记录失败的 Handoff
             event = HandoffEvent(
@@ -149,10 +155,11 @@ class HandoffManager:
             self.history.append(event)
 
         raise RuntimeError(
-            f"所有模型尝试失败 ({', '.join(attempt_models)})。最后错误: {str(last_error)[:200] if last_error else '未知'}"
+            f"所有模型尝试失败 ({', '.join(attempt_models)})。最后错误: "
+            f"{str(last_error)[:200] if last_error else '未知'}"
         )
 
-    def get_history(self) -> List[Dict[str, Any]]:
+    def get_history(self) -> list[dict[str, Any]]:
         """获取切换历史"""
         return [
             {
@@ -165,7 +172,7 @@ class HandoffManager:
             for e in self.history
         ]
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """获取统计信息"""
         total = len(self.history)
         successes = sum(1 for e in self.history if e.success)
@@ -205,7 +212,8 @@ class RetryHandler:
     def get_delay(self, attempt: int) -> float:
         """计算第 attempt 次重试的延迟"""
         import random
-        delay = self.base_delay * (self.exponential_base ** attempt)
+
+        delay = self.base_delay * (self.exponential_base**attempt)
         if self.jitter:
             delay *= 0.5 + random.random()
         return min(delay, self.max_delay)
@@ -235,7 +243,9 @@ class RetryHandler:
                     if should_retry and not should_retry(e):
                         raise
                     delay = self.get_delay(attempt)
-                    logger.warning(f"重试 {attempt + 1}/{self.max_retries}，等待 {delay:.1f}s: {str(e)[:100]}")
+                    logger.warning(
+                        f"重试 {attempt + 1}/{self.max_retries}，等待 {delay:.1f}s: {str(e)[:100]}"
+                    )
                     if on_retry:
                         on_retry(e, attempt + 1)
                     await asyncio.sleep(delay)
@@ -247,38 +257,43 @@ handoff_manager = HandoffManager()
 retry_handler = RetryHandler()
 
 # 注册默认模型（从环境变量读取备用模型配置）
-import os
 _default_primary = os.getenv("PRIMARY_MODEL", "deepseek")
 _default_fallback = os.getenv("FALLBACK_MODEL", "")
 
 # 主模型始终注册
-handoff_manager.register_model(ModelConfig(
-    name="deepseek",
-    api_key=os.getenv("DEEPSEEK_API_KEY", ""),
-    base_url="https://api.deepseek.com",
-    model_id="deepseek-chat",
-    api_type="openai",
-    priority=0,
-))
+handoff_manager.register_model(
+    ModelConfig(
+        name="deepseek",
+        api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+        base_url="https://api.deepseek.com",
+        model_id="deepseek-chat",
+        api_type="openai",
+        priority=0,
+    )
+)
 
 # 如果配置了 OpenAI 备用
 if os.getenv("OPENAI_API_KEY"):
-    handoff_manager.register_model(ModelConfig(
-        name="openai",
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url="https://api.openai.com",
-        model_id="gpt-4o",
-        api_type="openai",
-        priority=1,
-    ))
+    handoff_manager.register_model(
+        ModelConfig(
+            name="openai",
+            api_key=os.getenv("OPENAI_API_KEY"),
+            base_url="https://api.openai.com",
+            model_id="gpt-4o",
+            api_type="openai",
+            priority=1,
+        )
+    )
 
 # 如果配置了 Anthropic 备用
 if os.getenv("ANTHROPIC_API_KEY"):
-    handoff_manager.register_model(ModelConfig(
-        name="anthropic",
-        api_key=os.getenv("ANTHROPIC_API_KEY"),
-        base_url="https://api.anthropic.com",
-        model_id="claude-sonnet-4-20250514",
-        api_type="anthropic",
-        priority=2,
-    ))
+    handoff_manager.register_model(
+        ModelConfig(
+            name="anthropic",
+            api_key=os.getenv("ANTHROPIC_API_KEY"),
+            base_url="https://api.anthropic.com",
+            model_id="claude-sonnet-4-20250514",
+            api_type="anthropic",
+            priority=2,
+        )
+    )

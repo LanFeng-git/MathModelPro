@@ -2,12 +2,14 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import service from '@/utils/request'
 import { TaskWebSocket } from '@/utils/websocket'
+import { handleApiError } from '@/utils/apiErrorHandler'
+import type { QualityReport } from '@/types/quality'
 
 export interface Task {
   id: string
   name: string
   description?: string
-  status: 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'
+  status: 'pending' | 'running' | 'waiting' | 'paused' | 'completed' | 'failed' | 'cancelled'
   language: string
   template_id?: string
   progress: {
@@ -44,6 +46,14 @@ export interface Task {
   figures?: string[]
   literature?: any[]
   notes?: string
+  hil_enabled?: boolean
+  hil_stages?: string[]
+  quality_report?: QualityReport
+  checkpoint?: {
+    completed_stages?: string[]
+    artifacts?: Record<string, unknown>
+    quality_records?: unknown[]
+  }
 }
 
 const API_BASE = '/api/v1'
@@ -81,15 +91,29 @@ export const useTaskStore = defineStore('task', () => {
     try {
       const response = await service.get(`${V2_API_BASE}/tasks/${taskId}`)
       currentTask.value = response.data
-      
+
       // 更新列表中的任务
       const index = tasks.value.findIndex(t => t.id === taskId)
       if (index !== -1) {
         tasks.value[index] = response.data
       }
     } catch (e: any) {
-      error.value = e.message
-      console.error('Failed to fetch task:', e)
+      const status = e?.response?.status
+      if (status === 404) {
+        // 任务不存在 — 清理无效的 localStorage 记录
+        console.warn(`任务 ${taskId} 不存在，已从列表中移除`)
+        tasks.value = tasks.value.filter(t => t.id !== taskId)
+        if (currentTask.value?.id === taskId) {
+          currentTask.value = null
+        }
+        // 同步清理 taskChat store 中的无效 ID
+        window.localStorage.removeItem('currentTaskId')
+        stopPolling()
+        error.value = `任务 ${taskId} 已被删除或不存在`
+      } else {
+        error.value = e.message
+        console.error('获取任务失败:', e)
+      }
     } finally {
       loading.value = false
     }
@@ -102,15 +126,37 @@ export const useTaskStore = defineStore('task', () => {
     try {
       let response: any
 
-      // V2 使用 JSON body
-      response = await service.post(`${V2_API_BASE}/tasks`, {
-        name: data.name || '',
-        description: data.description || '',
-        problem_text: data.problem_text || '',
-        language: data.language || 'python',
-        template_id: data.template_id || 'cumcm',
-        notes: data.notes || '',
-      }, { timeout: 60000 })
+      if (files && files.length > 0) {
+        // 有附件 → 使用 V1 multipart/form-data 端点（保存文件 + 提取文本 + 自动启动）
+        const formData = new FormData()
+        formData.append('name', data.name || '')
+        formData.append('description', data.description || '')
+        formData.append('problem_text', data.problem_text || '')
+        formData.append('language', data.language || 'python')
+        formData.append('template_id', data.template_id || 'cumcm')
+        formData.append('notes', data.notes || '')
+        formData.append('hil_enabled', data.hil_enabled ? 'true' : 'false')
+        formData.append('hil_stages', (data.hil_stages || []).join(','))
+        for (const file of files) {
+          formData.append('files', file)
+        }
+        response = await service.post(`${V2_API_BASE}/tasks/upload`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: 60000,
+        })
+      } else {
+        // 无附件 → 使用 V2 JSON 端点（纯文本任务）
+        response = await service.post(`${V2_API_BASE}/tasks`, {
+          name: data.name || '',
+          description: data.description || '',
+          problem_text: data.problem_text || '',
+          language: data.language || 'python',
+          template_id: data.template_id || 'cumcm',
+          notes: data.notes || '',
+          hil_enabled: data.hil_enabled || false,
+          hil_stages: data.hil_stages || [],
+        }, { timeout: 60000 })
+      }
 
       const newTask = response.data
       tasks.value.unshift(newTask)
@@ -129,7 +175,7 @@ export const useTaskStore = defineStore('task', () => {
     loading.value = true
     error.value = null
     try {
-      const response = await service.put(`${API_BASE}/tasks/${taskId}`, data)
+      const response = await service.put(`${V2_API_BASE}/tasks/${taskId}`, data)
       const updatedTask = response.data
       
       // 更新列表
@@ -185,7 +231,7 @@ export const useTaskStore = defineStore('task', () => {
   // 暂停任务
   const pauseTask = async (taskId: string) => {
     try {
-      await service.post(`${API_BASE}/tasks/${taskId}/pause`)
+      await service.post(`${V2_API_BASE}/tasks/${taskId}/pause`)
       await fetchTask(taskId)
     } catch (e: any) {
       console.error('Failed to pause task:', e)
@@ -196,7 +242,7 @@ export const useTaskStore = defineStore('task', () => {
   // 恢复任务
   const resumeTask = async (taskId: string) => {
     try {
-      await service.post(`${API_BASE}/tasks/${taskId}/resume`)
+      await service.post(`${V2_API_BASE}/tasks/${taskId}/resume`)
       await fetchTask(taskId)
     } catch (e: any) {
       console.error('Failed to resume task:', e)
@@ -207,7 +253,7 @@ export const useTaskStore = defineStore('task', () => {
   // 取消任务
   const cancelTask = async (taskId: string) => {
     try {
-      await service.post(`${API_BASE}/tasks/${taskId}/cancel`)
+      await service.post(`${V2_API_BASE}/tasks/${taskId}/cancel`)
       await fetchTask(taskId)
     } catch (e: any) {
       console.error('Failed to cancel task:', e)
@@ -218,7 +264,7 @@ export const useTaskStore = defineStore('task', () => {
   // 重试任务
   const retryTask = async (taskId: string) => {
     try {
-      await service.post(`${API_BASE}/tasks/${taskId}/retry`)
+      await service.post(`${V2_API_BASE}/tasks/${taskId}/retry`)
       await fetchTask(taskId)
     } catch (e: any) {
       console.error('Failed to retry task:', e)
@@ -226,10 +272,32 @@ export const useTaskStore = defineStore('task', () => {
     }
   }
 
+  // 保留前置产物，从指定阶段重新生成
+  const regenerateFromStage = async (taskId: string, stage: string, feedback = '') => {
+    try {
+      await service.post(`${V2_API_BASE}/tasks/${taskId}/stages/${stage}/regenerate`, { feedback })
+      await fetchTask(taskId)
+    } catch (e: any) {
+      console.error('Failed to regenerate stage:', e)
+      throw e
+    }
+  }
+
+  // 还原历史版本
+  const restoreVersion = async (taskId: string, versionId: string) => {
+    try {
+      await service.post(`${V2_API_BASE}/tasks/${taskId}/versions/${versionId}/restore`)
+      await fetchTask(taskId)
+    } catch (e: any) {
+      console.error('Failed to restore version:', e)
+      throw e
+    }
+  }
+
   // 导出任务
   const exportTask = async (taskId: string) => {
     try {
-      const response = await service.post(`${API_BASE}/tasks/${taskId}/export`, null, {
+      const response = await service.post(`${V2_API_BASE}/tasks/${taskId}/export`, null, {
         responseType: 'blob'
       })
       
@@ -249,7 +317,7 @@ export const useTaskStore = defineStore('task', () => {
   // 导出论文为 Word (.docx)
   const exportDocx = async (taskId: string, taskName?: string) => {
     try {
-      const response = await service.post(`${API_BASE}/tasks/${taskId}/export/docx`, null, {
+      const response = await service.post(`${V2_API_BASE}/tasks/${taskId}/export/docx`, null, {
         responseType: 'blob'
       })
       const url = URL.createObjectURL(response.data)
@@ -267,7 +335,7 @@ export const useTaskStore = defineStore('task', () => {
   // 获取论文预览
   const fetchPaperPreview = async (taskId: string) => {
     try {
-      const response = await service.get(`${API_BASE}/preview/${taskId}/paper/content`)
+      const response = await service.get(`${V2_API_BASE}/preview/${taskId}/paper/content`)
       const index = tasks.value.findIndex(t => t.id === taskId)
       if (index !== -1) {
         tasks.value[index].paper_content = response.data.content
@@ -280,7 +348,7 @@ export const useTaskStore = defineStore('task', () => {
   // 更新论文内容
   const updatePaperContent = async (taskId: string, content: string) => {
     try {
-      await service.put(`${API_BASE}/preview/${taskId}/paper/content`, { content })
+      await service.put(`${V2_API_BASE}/preview/${taskId}/paper/content`, { content })
       const index = tasks.value.findIndex(t => t.id === taskId)
       if (index !== -1) {
         tasks.value[index].paper_content = content
@@ -294,7 +362,7 @@ export const useTaskStore = defineStore('task', () => {
   // 获取代码
   const fetchCode = async (taskId: string) => {
     try {
-      const response = await service.get(`${API_BASE}/preview/${taskId}/code`)
+      const response = await service.get(`${V2_API_BASE}/preview/${taskId}/code`)
       const index = tasks.value.findIndex(t => t.id === taskId)
       if (index !== -1) {
         if (response.data.language === 'matlab') {
@@ -311,7 +379,7 @@ export const useTaskStore = defineStore('task', () => {
   // 更新代码
   const updateCode = async (taskId: string, content: string, language: string) => {
     try {
-      await service.put(`${API_BASE}/preview/${taskId}/code`, { content, language })
+      await service.put(`${V2_API_BASE}/preview/${taskId}/code`, { content, language })
       const index = tasks.value.findIndex(t => t.id === taskId)
       if (index !== -1) {
         if (language === 'matlab') {
@@ -329,7 +397,7 @@ export const useTaskStore = defineStore('task', () => {
   // 运行代码
   const runCode = async (taskId: string, language: string) => {
     try {
-      const response = await service.post(`${API_BASE}/preview/${taskId}/code/run`, { language })
+      const response = await service.post(`${V2_API_BASE}/preview/${taskId}/code/run`, { language })
       return response.data
     } catch (e) {
       console.error('Failed to run code:', e)
@@ -340,7 +408,7 @@ export const useTaskStore = defineStore('task', () => {
   // 获取图表列表
   const fetchFigures = async (taskId: string) => {
     try {
-      const response = await service.get(`${API_BASE}/preview/${taskId}/figures`)
+      const response = await service.get(`${V2_API_BASE}/preview/${taskId}/figures`)
       const index = tasks.value.findIndex(t => t.id === taskId)
       if (index !== -1) {
         tasks.value[index].figures = response.data.figures.map((f: any) => f.name)
@@ -353,7 +421,7 @@ export const useTaskStore = defineStore('task', () => {
   // 导出图表
   const exportFigure = async (taskId: string, filename: string, format: string) => {
     try {
-      const response = await service.post(`${API_BASE}/preview/${taskId}/figures/${filename}/export`, { format }, {
+      const response = await service.post(`${V2_API_BASE}/preview/${taskId}/figures/${filename}/export`, { format }, {
         responseType: 'blob'
       })
       
@@ -372,7 +440,7 @@ export const useTaskStore = defineStore('task', () => {
   // 导出所有图表
   const exportAllFigures = async (taskId: string) => {
     try {
-      const response = await service.post(`${API_BASE}/tasks/${taskId}/export`, { type: 'figures' }, {
+      const response = await service.post(`${V2_API_BASE}/tasks/${taskId}/export`, { type: 'figures' }, {
         responseType: 'blob'
       })
       
@@ -395,13 +463,27 @@ export const useTaskStore = defineStore('task', () => {
   let pollingTimer: ReturnType<typeof setInterval> | null = null
   const isPolling = ref(false)
 
+  let pollFailCount = 0
+  const MAX_POLL_FAILS = 5
+
   const startPolling = (taskId: string) => {
     if (pollingTimer) return
+
+    // 防止轮询不存在的任务
+    const taskExists = tasks.value.some(t => t.id === taskId)
+    if (!taskExists) {
+      console.warn(`[轮询] 任务 ${taskId} 不在列表中，跳过轮询`)
+      return
+    }
+
     isPolling.value = true
+    pollFailCount = 0
     pollingTimer = setInterval(async () => {
       try {
         const response = await service.get(`${V2_API_BASE}/tasks/${taskId}`)
         const updatedTask = response.data
+        // 成功后重置失败计数
+        pollFailCount = 0
         if (updatedTask) {
           const index = tasks.value.findIndex(t => t.id === taskId)
           if (index !== -1) {
@@ -412,7 +494,30 @@ export const useTaskStore = defineStore('task', () => {
             stopPolling()
           }
         }
-      } catch { /* 静默失败 */ }
+      } catch (e: any) {
+        // 404 立即停止（任务已被删除）
+        if (e?.response?.status === 404) {
+          console.warn(`[轮询] 任务 ${taskId} 不存在，停止轮询`)
+          tasks.value = tasks.value.filter(t => t.id !== taskId)
+          stopPolling()
+          return
+        }
+        pollFailCount++
+        console.warn(`[轮询] 第 ${pollFailCount} 次失败 (taskId=${taskId}):`, e)
+        // 连续失败 5 次后通知用户并停止轮询
+        if (pollFailCount >= MAX_POLL_FAILS) {
+          handleApiError(e, '任务状态轮询异常（将在 30s 后恢复）')
+          stopPolling()
+          // 30 秒后尝试恢复轮询
+          setTimeout(() => {
+            if (pollingTimer === null) {
+              console.info('[轮询] 尝试恢复轮询...')
+              pollFailCount = 0
+              startPolling(taskId)
+            }
+          }, 30000)
+        }
+      }
     }, 3000)
   }
 
@@ -426,7 +531,7 @@ export const useTaskStore = defineStore('task', () => {
 
   const connectWebSocket = (taskId: string, callback: (data: any) => void) => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${window.location.host}${API_BASE}/ws/progress/${taskId}`
+    const wsUrl = `${protocol}//${window.location.host}${V2_API_BASE}/ws/progress/${taskId}`
 
     // 使用带重连的 TaskWebSocket
     ws = new TaskWebSocket(
@@ -449,6 +554,20 @@ export const useTaskStore = defineStore('task', () => {
             tasks.value[index].agent_status = data.data?.agents
               ? { ...tasks.value[index].agent_status, ...data.data.agents }
               : tasks.value[index].agent_status
+            }
+        }
+        if (data.type === 'status' && data.data?.status) {
+          const nextStatus = data.data.status
+          const index = tasks.value.findIndex(t => t.id === taskId)
+          if (index !== -1) {
+            tasks.value[index] = { ...tasks.value[index], status: nextStatus }
+          }
+          if (currentTask.value?.id === taskId) {
+            currentTask.value = { ...currentTask.value, status: nextStatus }
+          }
+          // 终态/等待审批时拉取一次完整任务，同步 agent_status、质量报告、产物等
+          if (['completed', 'failed', 'cancelled', 'paused', 'waiting'].includes(nextStatus)) {
+            void fetchTask(taskId)
           }
         }
         callback(data)
@@ -499,6 +618,8 @@ export const useTaskStore = defineStore('task', () => {
     resumeTask,
     cancelTask,
     retryTask,
+    regenerateFromStage,
+    restoreVersion,
     exportTask,
     exportDocx,
 

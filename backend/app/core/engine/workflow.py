@@ -1,3 +1,4 @@
+# ruff: noqa: E501 — 工作流提示词与日志包含较长的自然语言行
 """工作流引擎 v3 — 集成所有功能模块
 
 - 代码执行 (Python/R/MATLAB/Julia) + 失败自动修复重试
@@ -9,21 +10,25 @@
 - 中英文双语支持
 """
 
-import json
-import os
 import asyncio
+import logging
+import os
 import re
-from typing import Dict, Any, Optional, Callable, List
-from loguru import logger
-from app.services.redis_manager import redis_manager
-from app.core.llm.litellm_provider import LLMFactory
-from app.core.engine.interpreter import LocalInterpreter, ExecutionResult
+from typing import Any
+
+from app._paths import project_dir
+from app.core.engine.evaluator import EvalMode, FeedbackRunner
+from app.core.engine.hil import DecisionAction, hil_manager
+from app.core.engine.i18n import i18n
+from app.core.engine.interpreter import ExecutionResult, LocalInterpreter
 from app.core.engine.literature import LiteratureSearch, Paper
-from app.core.engine.hil import hil_manager, DecisionAction
 from app.core.engine.rag import rag_engine
-from app.core.engine.evaluator import FeedbackRunner, EvalMode
-from app.core.engine.i18n import i18n, PromptSet
 from app.core.engine.tavily_search import tavily_engine
+from app.core.llm.litellm_provider import LLMFactory
+from app.services.redis_manager import redis_manager
+from app.services.skill_manager import skill_manager
+
+logger = logging.getLogger(__name__)
 
 
 class WorkflowEngine:
@@ -32,7 +37,7 @@ class WorkflowEngine:
     MAX_RETRIES = 3
     CODE_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: dict[str, Any]):
         self.config = config
         self.progress_callback = None
         self.log_callback = None
@@ -40,8 +45,8 @@ class WorkflowEngine:
         self.llm_config = config.get("llm", {})
         self.has_api_key = bool(self.llm_config.get("api_key", "").strip())
         # 实例级缓存（每个任务独立，避免并发污染）
-        self._llm_cache: Dict[str, Any] = {}
-        self._response_cache: Dict[str, str] = {}
+        self._llm_cache: dict[str, Any] = {}
+        self._response_cache: dict[str, str] = {}
         self.MAX_CACHE_SIZE = 50
         self.task_id = None
         self.interpreter = LocalInterpreter(timeout=120)
@@ -52,7 +57,8 @@ class WorkflowEngine:
         self.use_rag = config.get("use_rag", True)
         self.use_tavily = config.get("use_tavily", False)
         self._cancel_event = asyncio.Event()  # 取消信号
-        self._checkpoint: Dict[str, Any] = {}  # 断点数据
+        self._checkpoint: dict[str, Any] = {}  # 断点数据
+        self._total_tokens = 0  # LLM token 使用量跟踪
 
         # 获取对应语言的提示词
         self.prompts = i18n.get_prompts(self.language)
@@ -90,9 +96,12 @@ class WorkflowEngine:
 
     async def _publish(self, content: str, msg_type: str = "info"):
         if self.task_id:
-            await redis_manager.publish_message(
-                self.task_id, {"content": content, "type": msg_type}
-            )
+            try:
+                await redis_manager.publish_message(
+                    self.task_id, {"content": content, "type": msg_type}
+                )
+            except Exception as e:
+                logger.warning(f"Redis publish failed (non-fatal): {e}")
 
     # ── HIL 人机协作 ────────────────────────────────────
 
@@ -132,7 +141,9 @@ class WorkflowEngine:
 
     # ── LLM 调用（带重试） ────────────────────────────────
 
-    async def _chat(self, llm, system: str, user: str, max_tokens: int = 1500, use_cache: bool = True) -> str:
+    async def _chat(
+        self, llm, system: str, user: str, max_tokens: int = 1500, use_cache: bool = True
+    ) -> str:
         """调用 LLM，带重试、缓存和 token 控制"""
         # 检查缓存
         if use_cache:
@@ -149,16 +160,18 @@ class WorkflowEngine:
                 ]
                 resp = await llm.chat(messages, max_tokens=max_tokens)
                 content = resp["content"]
+                # 累加 token 使用量（LLMResponse.usage 已含 prompt/completion/total 计数）
+                self._total_tokens += resp.usage.get("total_tokens", 0) if resp.usage else 0
 
                 # 写入缓存
                 if use_cache and len(self._response_cache) < self.MAX_CACHE_SIZE:
                     self._response_cache[ck] = content
                 return content
             except Exception as e:
-                logger.warning(f"LLM call failed (attempt {attempt+1}): {e}")
+                logger.warning(f"LLM call failed (attempt {attempt + 1}): {e}")
                 if attempt == self.MAX_RETRIES - 1:
                     raise
-                await asyncio.sleep(2 ** attempt)
+                await asyncio.sleep(2**attempt)
 
     def _extract_code(self, text: str) -> str:
         """从 LLM 回复中提取代码块"""
@@ -167,13 +180,15 @@ class WorkflowEngine:
 
     # ── 代码执行 ──────────────────────────────────────────
 
-    async def _execute_code(self, code: str, language: str, working_dir: str = None) -> ExecutionResult:
+    async def _execute_code(
+        self, code: str, language: str, working_dir: str = None
+    ) -> ExecutionResult:
         """执行代码，失败后让 LLM 修复并重试"""
         for attempt in range(self.MAX_RETRIES):
             result = await self.interpreter.execute(code, language, working_dir)
             if result.success:
                 return result
-            logger.warning(f"Code execution failed (attempt {attempt+1}): {result.error[:200]}")
+            logger.warning(f"Code execution failed (attempt {attempt + 1}): {result.error[:200]}")
             if attempt < self.MAX_RETRIES - 1:
                 code = await self._fix_code(code, result.error, language)
         return result
@@ -196,13 +211,13 @@ class WorkflowEngine:
 
     async def _run_chart_pipeline(
         self,
-        chart_configs: List[Dict[str, Any]],
+        chart_configs: list[dict[str, Any]],
         problem_text: str = "",
         model: str = "",
-        analysis: Dict[str, Any] = None,
-        exec_result = None,
+        analysis: dict[str, Any] = None,
+        exec_result=None,
         language: str = "python",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """执行图表管线 — 串联生成多个可视化图表
 
         Args:
@@ -216,28 +231,59 @@ class WorkflowEngine:
             language: 编程语言
 
         Returns:
-            字典，key=skill_id, value={success, code, execution_result}
+            字典，key=skill_id, value={success, code, execution_result, description, figure_number}
         """
         results = {}
+
+        # 准备上下文
+        analysis_text = ""
+        if isinstance(analysis, dict):
+            analysis_text = analysis.get("content", "")
+        elif isinstance(analysis, str):
+            analysis_text = analysis
+
+        model_text = ""
+        if isinstance(model, dict):
+            model_text = model.get("content", "")
+        elif isinstance(model, str):
+            model_text = model
+
+        exec_summary = ""
+        exec_output_full = ""  # 完整输出，传给图表 Skill 用于提取真实数据
+        if exec_result:
+            if hasattr(exec_result, "output"):
+                exec_output_full = exec_result.output or ""
+                exec_summary = exec_output_full[:800]
+            elif isinstance(exec_result, dict):
+                exec_output_full = exec_result.get("output", "") or ""
+                exec_summary = exec_output_full[:800]
+
+        figure_number = 0  # 全局图表编号（跨所有 chart 递增）
 
         for i, config in enumerate(chart_configs):
             skill_id = config.get("skill_id", "chart-line")
             params = config.get("params", {})
 
-            # 自动填充上下文参数
-            if not params.get("data") and problem_text:
-                params["data"] = f"问题：{problem_text[:200]}"
+            # 自动填充标题
             if not params.get("title"):
-                params["title"] = f"图表 {i+1}: {skill_id}"
+                params["title"] = f"图表 {i + 1}: {skill_id}"
 
-            self._log("chart_pipeline", f"[{i+1}/{len(chart_configs)}] 生成 {skill_id}...")
-            await self._publish(f"📈 [{i+1}/{len(chart_configs)}] 正在生成 {skill_id}...")
+            self._log("chart_pipeline", f"[{i + 1}/{len(chart_configs)}] 生成 {skill_id}...")
+            await self._publish(f"📈 [{i + 1}/{len(chart_configs)}] 正在生成 {skill_id}...")
             self._update_progress("charting", int(10 + 80 * i / len(chart_configs)))
 
             try:
-                # 构建 prompt
+                # 构建 prompt（传入完整上下文，含真实代码执行输出）
                 skill = self._get_skill_prompt(skill_id)
-                user_message = self._build_chart_user_message(skill_id, params)
+                user_message = self._build_chart_user_message(
+                    skill_id,
+                    params,
+                    model=model_text,
+                    analysis=analysis_text,
+                    exec_summary=exec_summary,
+                    exec_output_full=exec_output_full,
+                    problem_text=problem_text,
+                )
 
                 # 调用 LLM
                 llm = self._get_llm("coder")
@@ -252,24 +298,39 @@ class WorkflowEngine:
                 # 提取代码
                 if skill_id.startswith("flow-"):
                     import re
+
                     m = re.search(r"```mermaid\s*\n(.*?)```", code, re.DOTALL)
                     extracted = m.group(1).strip() if m else code
+                    figure_number += 1
                     results[skill_id] = {
                         "success": True,
                         "code": "",
                         "mermaid": extracted,
                         "execution_result": None,
+                        "description": params.get("title", f"流程图 {figure_number}"),
+                        "figure_number": figure_number,
                     }
                 else:
                     python_code = self._extract_code(code)
 
-                    # 执行代码（如果配置要求）
+                    # 注入中文字体设置（matplotlib 图表必需）
+                    python_code = self._inject_chinese_font_setup(python_code)
+
+                    # 执行代码
                     exec_output = None
                     try:
                         exec_output = await self.interpreter.execute(python_code, language)
+                        figure_number += 1
+                        # 生成图表描述（从代码中提取标题，或使用配置中的标题）
+                        chart_desc = self._extract_chart_description(
+                            python_code, skill_id, params, figure_number
+                        )
+
                         results[skill_id] = {
                             "success": exec_output.success,
                             "code": python_code,
+                            "description": chart_desc,
+                            "figure_number": figure_number,
                             "execution_result": {
                                 "success": exec_output.success,
                                 "output": exec_output.output[:1000] if exec_output.output else "",
@@ -278,32 +339,129 @@ class WorkflowEngine:
                             },
                         }
                     except Exception as e:
+                        figure_number += 1
                         results[skill_id] = {
                             "success": False,
                             "code": python_code,
+                            "description": params.get("title", f"图表 {figure_number}"),
+                            "figure_number": figure_number,
                             "execution_result": {"success": False, "error": str(e)[:300]},
                         }
 
-                self._log("chart_pipeline", f"  {skill_id} {'✓' if results[skill_id].get('success') else '✗'}")
+                status_icon = "✓" if results[skill_id].get("success") else "✗"
+                self._log(
+                    "chart_pipeline",
+                    f"  {skill_id} {status_icon} — {results[skill_id].get('description', '')[:50]}",
+                )
             except Exception as e:
                 logger.warning(f"图表管线 [{skill_id}] 失败: {e}")
-                results[skill_id] = {"success": False, "error": str(e)[:300]}
+                figure_number += 1
+                results[skill_id] = {
+                    "success": False,
+                    "error": str(e)[:300],
+                    "description": params.get("title", f"图表 {figure_number}"),
+                    "figure_number": figure_number,
+                }
 
         return results
 
-    def _get_skill_prompt(self, skill_id: str) -> Optional[str]:
+    @staticmethod
+    def _inject_chinese_font_setup(code: str) -> str:
+        """在 matplotlib 图表代码中注入 SciencePlots 风格 + 中文字体（如果代码中还没有）"""
+        if "plt.style.use" in code:
+            return code  # 已包含样式设置，跳过
+
+        style_setup = (
+            "# 学术图表风格 + 中文字体（自动注入，SciencePlots 不可用时回退 seaborn）\n"
+            "try:\n"
+            "    plt.style.use(['science', 'nature', 'no-latex'])\n"
+            "except (OSError, Exception):\n"
+            "    try:\n"
+            "        import seaborn as _seaborn_style\n"
+            "        _seaborn_style.set_style('whitegrid')\n"
+            "    except ImportError:\n"
+            "        plt.style.use('ggplot')\n"
+            "plt.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei', 'DejaVu Sans']\n"
+            "plt.rcParams['axes.unicode_minus'] = False\n"
+        )
+
+        # 在第一个 import matplotlib.pyplot 之后注入
+        if "import matplotlib.pyplot" in code:
+            lines = code.split("\n")
+            for i, line in enumerate(lines):
+                if "import matplotlib.pyplot" in line:
+                    lines.insert(i + 1, style_setup.strip())
+                    break
+            return "\n".join(lines)
+        elif "import matplotlib" in code:
+            lines = code.split("\n")
+            for i, line in enumerate(lines):
+                if "import matplotlib" in line:
+                    lines.insert(i + 1, style_setup.strip())
+                    break
+            return "\n".join(lines)
+        else:
+            # 没有 matplotlib import — 在文件开头注入
+            return style_setup.strip() + "\n\n" + code
+
+    @staticmethod
+    def _extract_chart_description(
+        code: str, skill_id: str, params: dict[str, Any], fig_num: int
+    ) -> str:
+        """从图表代码中提取描述信息，用于 Writer 嵌入"""
+        chart_names = {
+            "chart-line": "折线图",
+            "chart-bar": "柱状图",
+            "chart-scatter": "散点图",
+            "chart-heatmap": "热力图",
+            "chart-box": "箱线图",
+            "chart-contour": "等高线图",
+            "chart-radar": "雷达图",
+            "chart-surface3d": "3D曲面图",
+            "chart-sankey": "桑基图",
+            "chart-network": "网络拓扑图",
+        }
+        chart_type = chart_names.get(skill_id, "图表")
+
+        # 尝试从代码注释中提取标题
+        import re
+
+        title_match = re.search(
+            r'(?:plt\.suptitle|plt\.title|fig\.suptitle|ax\.set_title)\s*\(\s*[\'"](.+?)[\'"]', code
+        )
+        if title_match:
+            return f"图{fig_num}：{title_match.group(1)}"
+
+        # 回退：使用 params 中的标题
+        if params.get("title"):
+            t = params["title"]
+            # 去掉 "图表 N: " 前缀
+            t = re.sub(r"^图表\s*\d+[：:]\s*", "", t)
+            return f"图{fig_num}：{t}"
+
+        return f"图{fig_num}：{chart_type}"
+
+    def _get_skill_prompt(self, skill_id: str) -> str | None:
         """从 SkillManager 获取 Skill 的 system_prompt"""
         try:
-            from app.services.skill_manager import skill_manager
             skill = skill_manager.get_skill(skill_id)
             if skill:
                 return skill.system_prompt
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("获取 Skill 提示词失败: %s", e)
         return None
 
-    def _build_chart_user_message(self, skill_id: str, params: Dict[str, Any]) -> str:
-        """构建图表生成的用户消息"""
+    def _build_chart_user_message(
+        self,
+        skill_id: str,
+        params: dict[str, Any],
+        model: str = "",
+        analysis: str = "",
+        exec_summary: str = "",
+        problem_text: str = "",
+        exec_output_full: str = "",
+    ) -> str:
+        """构建图表生成的用户消息，包含模型/分析/数据的完整上下文"""
         if skill_id.startswith("flow-"):
             description = params.get("description", params.get("data", "请描述流程"))
             return f"请生成 Mermaid 流程图：\n\n{description}"
@@ -322,17 +480,54 @@ class WorkflowEngine:
         }
         chart_type = chart_names.get(skill_id, "图表")
 
-        parts = [f"请生成一个学术级的{chart_type}。"]
+        parts = [f"请根据以下数学建模上下文，生成一个学术级的{chart_type}。"]
+
+        # 注入模型和数据上下文（关键：让图表基于真实数据而非模拟数据）
+        if problem_text:
+            parts.append(f"\n## 原始问题\n{problem_text[:800]}")
+        if analysis:
+            analysis_text = (
+                analysis.get("content", "") if isinstance(analysis, dict) else str(analysis)
+            )
+            if analysis_text:
+                parts.append(f"\n## 问题分析\n{analysis_text[:600]}")
+        if model:
+            model_text = model.get("content", "") if isinstance(model, dict) else str(model)
+            if model_text:
+                parts.append(f"\n## 数学模型（从中提取变量和数据）\n{model_text[:1000]}")
+
+        # 真实代码执行数据（最高优先级：让图表基于真实结果）
+        if exec_output_full:
+            parts.append(
+                f"\n## 代码执行的实际输出（⚠️ 必须使用以下真实数据来画图，禁止编造模拟数据）\n```\n{exec_output_full[:2000]}\n```"
+            )
+
+        if exec_summary and not exec_output_full:
+            parts.append(f"\n## 代码执行结果（实际数值）\n{exec_summary[:800]}")
+
+        # 用户自定义参数（覆盖默认值）
         for key, val in params.items():
-            if val:
+            if val and key not in ("data", "title"):
                 parts.append(f"{key}：{val}")
+
+        parts.append("\n## 重要提醒")
+        parts.append(
+            "1. ⚠️ 必须从上述「代码执行的实际输出」中提取真实数值来构造图表数据，绝对禁止使用 np.linspace/np.random 等模拟数据"
+        )
+        parts.append("2. 如果代码输出中包含数组、表格、指标值，直接硬编码到图表代码中")
+        parts.append("3. 坐标轴标签使用模型中的实际变量符号和单位")
+        parts.append("4. 图表标题需反映模型的具体场景（不要泛泛的'折线图'）")
+        parts.append("5. 图例使用模型中的具体指标名（如'MAE'、'R²'、'准确率'等）")
+        parts.append("6. 使用 adjustText 自动避让数据标签，防止文字重叠")
+        parts.append("7. 图例外置优先：bbox_to_anchor=(1.02, 1)，不可遮挡任何数据点")
+        parts.append("8. 必须用 plt.savefig() 保存图表，禁止 plt.show()")
         return "\n".join(parts)
 
     # ── 文献检索 ──────────────────────────────────────────
 
     def _get_default_chart_pipeline(
         self, problem_text: str, analysis: str = ""
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """根据问题类型自动推荐默认图表集
 
         分析问题文本关键词，返回合理的默认图表配置列表。
@@ -373,14 +568,12 @@ class WorkflowEngine:
 
         return chart_configs
 
-    async def _search_literature(self, topic: str, limit: int = 5) -> List[Paper]:
+    async def _search_literature(self, topic: str, limit: int = 5) -> list[Paper]:
         """搜索相关文献（CNKI 优先，OpenAlex 回退）"""
         papers = []
         # 优先使用知网（中国网络环境可用）
         try:
-            papers = await self.literature.search_math_modeling(
-                topic, limit, source="cnki"
-            )
+            papers = await self.literature.search_math_modeling(topic, limit, source="cnki")
             if papers:
                 logger.info(f"知网检索到 {len(papers)} 篇文献")
                 return papers
@@ -389,9 +582,7 @@ class WorkflowEngine:
 
         # 回退：OpenAlex
         try:
-            papers = await self.literature.search_math_modeling(
-                topic, limit, source="openalex"
-            )
+            papers = await self.literature.search_math_modeling(topic, limit, source="openalex")
             if papers:
                 logger.info(f"OpenAlex 检索到 {len(papers)} 篇文献")
         except Exception as e:
@@ -399,7 +590,7 @@ class WorkflowEngine:
 
         return papers
 
-    def _format_references(self, papers: List[Paper]) -> str:
+    def _format_references(self, papers: list[Paper]) -> str:
         """格式化参考文献（GB/T 7714 风格）"""
         if not papers:
             return ""
@@ -422,6 +613,7 @@ class WorkflowEngine:
     def _load_agent_config(self, agent_name: str = "coordinator") -> dict:
         """从 config.json 加载指定 Agent 的 LLM 配置（支持独立模型）"""
         from app.utils.llm_config import load_llm_config
+
         llm_cfg = load_llm_config(agent_name)
         return {
             "apiKey": llm_cfg.api_key,
@@ -461,18 +653,43 @@ class WorkflowEngine:
 
     # ── 主流程 ────────────────────────────────────────────
 
-    async def run(self, problem_text: str, language: str = "python", task_id: str = None, checkpoint: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+    async def run(
+        self,
+        problem_text: str,
+        language: str = "python",
+        task_id: str = None,
+        checkpoint: dict[str, Any] = None,
+        **kwargs,
+    ) -> dict[str, Any]:
         self.task_id = task_id
 
         # 从断点恢复：使用已保存的部分结果
         if checkpoint and checkpoint.get("completed_stages"):
             result = checkpoint.get("partial_result", {})
             if not result:
-                result = {"analysis": None, "model": None, "code": None, "execution_result": None, "paper": None, "literature": None}
-            self._log("system", f"🔄 从断点恢复，已完成阶段: {', '.join(checkpoint['completed_stages'])}")
-            await self._publish(f"🔄 从断点恢复（已完成: {', '.join(checkpoint['completed_stages'])}）")
+                result = {
+                    "analysis": None,
+                    "model": None,
+                    "code": None,
+                    "execution_result": None,
+                    "paper": None,
+                    "literature": None,
+                }
+            self._log(
+                "system", f"🔄 从断点恢复，已完成阶段: {', '.join(checkpoint['completed_stages'])}"
+            )
+            await self._publish(
+                f"🔄 从断点恢复（已完成: {', '.join(checkpoint['completed_stages'])}）"
+            )
         else:
-            result = {"analysis": None, "model": None, "code": None, "execution_result": None, "paper": None, "literature": None}
+            result = {
+                "analysis": None,
+                "model": None,
+                "code": None,
+                "execution_result": None,
+                "paper": None,
+                "literature": None,
+            }
 
         if not self.has_api_key:
             error_msg = "未配置 API Key，请在「设置 → API Key」中配置有效的 API Key 后重试"
@@ -483,7 +700,9 @@ class WorkflowEngine:
         self._log("system", "🚀 使用真实 LLM 模式运行")
 
         try:
-            return await self._run_real(problem_text, language, result, checkpoint=checkpoint, **kwargs)
+            result = await self._run_real(
+                problem_text, language, result, checkpoint=checkpoint, **kwargs
+            )
         except asyncio.CancelledError:
             self._log("system", "⏸️ 任务已暂停，断点已保存")
             await self._publish("⏸️ 任务已暂停，可从断点恢复")
@@ -492,12 +711,13 @@ class WorkflowEngine:
                 await self.checkpoint_callback(self._checkpoint)
             result["status"] = "paused"
             result["_checkpoint"] = self._checkpoint
-            return result
         except Exception as e:
             error_msg = str(e)
             # 分类错误信息，提供针对性的用户友好提示
             if "Authentication" in error_msg or "auth" in error_msg.lower() or "401" in error_msg:
-                friendly = f"API Key 认证失败，请检查 Key 是否正确且未过期。技术详情: {error_msg[:200]}"
+                friendly = (
+                    f"API Key 认证失败，请检查 Key 是否正确且未过期。技术详情: {error_msg[:200]}"
+                )
             elif "rate" in error_msg.lower() or "limit" in error_msg.lower() or "429" in error_msg:
                 friendly = f"API 调用频率过高，请稍后重试。技术详情: {error_msg[:200]}"
             elif "timeout" in error_msg.lower() or "connect" in error_msg.lower():
@@ -509,6 +729,16 @@ class WorkflowEngine:
             await self._publish(f"❌ {friendly}", "error")
             raise RuntimeError(friendly) from e
 
+        # 注入 token 使用量统计（前端用于判断 LLM 是否真正调用过）
+        result["token_usage"] = {
+            "coordinator": 0,
+            "modeler": 0,
+            "coder": 0,
+            "writer": 0,
+            "total": self._total_tokens,
+        }
+        return result
+
     # ── LLM 缓存（已移至 __init__ 实例级） ─────────────────
 
     def _get_llm(self, agent_name: str = "coordinator"):
@@ -519,12 +749,20 @@ class WorkflowEngine:
 
     def _cache_key(self, system: str, user: str) -> str:
         import hashlib
+
         raw = f"{system}|||{user}"
         return hashlib.md5(raw.encode()).hexdigest()
 
     # ── 真实模式 ──────────────────────────────────────────
 
-    async def _run_real(self, problem_text: str, language: str, result: Dict[str, Any], checkpoint: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+    async def _run_real(
+        self,
+        problem_text: str,
+        language: str,
+        result: dict[str, Any],
+        checkpoint: dict[str, Any] = None,
+        **kwargs,
+    ) -> dict[str, Any]:
         prompts = self.prompts  # 使用对应语言的提示词
 
         # 用户特殊要求（将注入到所有 Agent）
@@ -540,11 +778,11 @@ class WorkflowEngine:
         # 每个阶段的 token 预算（控制成本）
         # deepseek-v4-pro 支持最大输出 384,000 tokens，以下预算在安全范围内
         TOKEN_BUDGET = {
-            "analysis": 8000,    # 问题分析（含附件内容需要更多 tokens）
-            "modeling": 10000,   # 数学建模（完整推导和公式）
-            "coding": 6000,      # 代码生成（含完整注释和可视化）
-            "paper": 32000,      # 论文撰写（完整论文 ~8000-16000 字）
-            "retry": 6000,       # 重试
+            "analysis": 8000,  # 问题分析（含附件内容需要更多 tokens）
+            "modeling": 10000,  # 数学建模（完整推导和公式）
+            "coding": 6000,  # 代码生成（含完整注释和可视化）
+            "paper": 64000,  # 论文撰写（完整论文 ~20000 字）
+            "retry": 6000,  # 重试
         }
 
         async def _save_checkpoint(stage: str):
@@ -590,12 +828,17 @@ class WorkflowEngine:
                     + f"\n\n...（中间省略 {len(problem_text) - MAX_PROBLEM_CHARS} 字符）...\n\n"
                     + problem_text[-half:]
                 )
-                self._log("coordinator", f"问题文本过长（{len(problem_text)} 字符），已智能截断为 {len(truncated_problem)} 字符")
+                self._log(
+                    "coordinator",
+                    f"问题文本过长（{len(problem_text)} 字符），已智能截断为 {len(truncated_problem)} 字符",
+                )
 
             analysis = await self._chat(
                 self._get_llm("coordinator"),
                 prompts.coordinator + notes_context,
-                f"请深入分析以下数学建模问题，提取所有关键信息（数据、约束、目标、表格数据等），输出结构化分析：\n\n{truncated_problem}\n\n{rag_context}" if rag_context else f"请深入分析以下数学建模问题，提取所有关键信息（数据、约束、目标、表格数据等），输出结构化分析：\n\n{truncated_problem}",
+                f"请深入分析以下数学建模问题，提取所有关键信息（数据、约束、目标、表格数据等），输出结构化分析：\n\n{truncated_problem}\n\n{rag_context}"
+                if rag_context
+                else f"请深入分析以下数学建模问题，提取所有关键信息（数据、约束、目标、表格数据等），输出结构化分析：\n\n{truncated_problem}",
                 max_tokens=TOKEN_BUDGET["analysis"],
             )
             result["analysis"] = {"content": analysis}
@@ -603,7 +846,8 @@ class WorkflowEngine:
 
             # HIL: 分析阶段检查点
             hil_action = await self._hil_checkpoint(
-                "analysis", "coordinator",
+                "analysis",
+                "coordinator",
                 "问题分析已完成，是否继续文献检索与建模？",
                 analysis[:500],
             )
@@ -625,7 +869,10 @@ class WorkflowEngine:
             # 📊 评估分析质量 (Shadow 模式)
             self._log("evaluator", "评估分析质量...")
             analysis_eval = self.evaluator.evaluator.evaluate_analysis(analysis, problem_text)
-            self._log("evaluator", f"分析评分: {analysis_eval.score}/100 {'✓' if analysis_eval.passed else '⚠️'}")
+            self._log(
+                "evaluator",
+                f"分析评分: {analysis_eval.score}/100 {'✓' if analysis_eval.passed else '⚠️'}",
+            )
 
             # 2️⃣ 文献检索 + Tavily 搜索
             self._log("coordinator", "正在检索相关文献...")
@@ -637,6 +884,7 @@ class WorkflowEngine:
             saved_count = 0
             try:
                 from app.models.database import SessionLocal as _SessionLocal
+
                 _lit_db = _SessionLocal()
                 try:
                     self.literature.set_db_session(_lit_db)
@@ -663,12 +911,18 @@ class WorkflowEngine:
             # 存储富化的文献信息（含 DOI、摘要）
             result["literature"] = [
                 {
-                    "title": p.title, "authors": p.authors, "year": p.year,
-                    "citations": p.citation_count, "doi": p.doi,
+                    "title": p.title,
+                    "authors": p.authors,
+                    "year": p.year,
+                    "citations": p.citation_count,
+                    "doi": p.doi,
                     "abstract": p.abstract[:200] if p.abstract else "",
                 }
                 for p in papers
-            ] + [{"title": t["title"], "url": t["url"], "snippet": t["snippet"], "source": "tavily"} for t in tavily_results]
+            ] + [
+                {"title": t["title"], "url": t["url"], "snippet": t["snippet"], "source": "tavily"}
+                for t in tavily_results
+            ]
             refs = self._format_references(papers)
             if saved_count:
                 self._log("literature", f"文献已保存到文献库 ({saved_count} 篇)")
@@ -690,7 +944,9 @@ class WorkflowEngine:
                     if rag_modeling_docs:
                         modeling_rag_context = "\n\n## 相关知识库参考（建模方法）\n\n"
                         for doc in rag_modeling_docs:
-                            modeling_rag_context += f"### {doc['title']}\n{doc['content'][:500]}\n\n"
+                            modeling_rag_context += (
+                                f"### {doc['title']}\n{doc['content'][:500]}\n\n"
+                            )
                         self._log("rag", f"建模知识检索完成 ({len(rag_modeling_docs)} 篇参考)")
                 except Exception as e:
                     logger.warning(f"RAG 建模检索失败: {e}")
@@ -709,11 +965,14 @@ class WorkflowEngine:
             # 📊 评估模型质量 (Shadow 模式)
             self._log("evaluator", "评估模型质量...")
             model_eval = self.evaluator.evaluator.evaluate_modeling(model)
-            self._log("evaluator", f"模型评分: {model_eval.score}/100 {'✓' if model_eval.passed else '⚠️'}")
+            self._log(
+                "evaluator", f"模型评分: {model_eval.score}/100 {'✓' if model_eval.passed else '⚠️'}"
+            )
 
             # HIL: 建模阶段检查点
             hil_action = await self._hil_checkpoint(
-                "modeling", "modeler",
+                "modeling",
+                "modeler",
                 "数学模型已建立，是否继续生成代码？",
                 model[:500],
             )
@@ -739,10 +998,25 @@ class WorkflowEngine:
             await self._publish("代码手正在生成代码...")
             self._update_progress("coding", 0)
 
+            # 扫描项目目录下的数据文件，注入 coder prompt
+            _DATA_EXTS = {".xlsx", ".csv", ".xls"}
+            work_dir = project_dir(self.task_id)
+            os.makedirs(work_dir, exist_ok=True)
+            coder_user_prompt = f"请根据以下模型生成{language}代码：\n\n{model}"
+            if os.path.isdir(work_dir):
+                data_files = [
+                    f for f in os.listdir(work_dir) if os.path.splitext(f)[1].lower() in _DATA_EXTS
+                ]
+                if data_files:
+                    coder_user_prompt += "\n\n【可用数据文件 — 当前目录可直接读取】\n"
+                    for df in data_files:
+                        coder_user_prompt += f"  - {df}\n"
+                    coder_user_prompt += "请使用 pd.read_csv() 或 pd.read_excel() 读取这些文件，用 print(df.head()) 查看数据结构。禁止手动编造或使用 np.random 生成模拟数据。"
+
             code_text = await self._chat(
                 self._get_llm("coder"),
                 prompts.coder.format(language=language) + notes_context,
-                f"请根据以下模型生成{language}代码：\n\n{model}",
+                coder_user_prompt,
                 max_tokens=TOKEN_BUDGET["coding"],
             )
             code = self._extract_code(code_text)
@@ -752,7 +1026,7 @@ class WorkflowEngine:
             # 5️⃣ 执行代码
             self._log("coder", "正在执行代码...")
             await self._publish("正在执行代码并验证结果...")
-            exec_result = await self._execute_code(code, language)
+            exec_result = await self._execute_code(code, language, working_dir=work_dir)
             result["execution_result"] = {
                 "success": exec_result.success,
                 "output": exec_result.output[:2000],
@@ -772,7 +1046,8 @@ class WorkflowEngine:
             exec_status = "成功" if exec_result.success else "失败"
             exec_output = exec_result.output[:300] if exec_result.output else "(无输出)"
             hil_action = await self._hil_checkpoint(
-                "coding", "coder",
+                "coding",
+                "coder",
                 f"代码执行{exec_status}，是否继续撰写论文？",
                 f"执行结果: {exec_status}\n输出:\n{exec_output}",
             )
@@ -789,7 +1064,7 @@ class WorkflowEngine:
                 )
                 code = self._extract_code(code_text)
                 result["code"] = {"language": language, "code": code}
-                exec_result = await self._execute_code(code, language)
+                exec_result = await self._execute_code(code, language, working_dir=work_dir)
                 result["execution_result"] = {
                     "success": exec_result.success,
                     "output": exec_result.output[:2000],
@@ -800,7 +1075,9 @@ class WorkflowEngine:
             # 📊 评估代码质量
             self._log("evaluator", "评估代码质量...")
             code_eval = self.evaluator.evaluator.evaluate_coding(code, exec_result)
-            self._log("evaluator", f"代码评分: {code_eval.score}/100 {'✓' if code_eval.passed else '⚠️'}")
+            self._log(
+                "evaluator", f"代码评分: {code_eval.score}/100 {'✓' if code_eval.passed else '⚠️'}"
+            )
 
             # 📈 图表管线 — 串联生成多个可视化图表
             chart_results = {}
@@ -810,10 +1087,15 @@ class WorkflowEngine:
                 if not chart_pipeline_config:
                     chart_pipeline_config = self._get_default_chart_pipeline(problem_text, analysis)
                     if chart_pipeline_config:
-                        self._log("chart_pipeline", f"使用智能默认图表集（{len(chart_pipeline_config)} 个图表）")
+                        self._log(
+                            "chart_pipeline",
+                            f"使用智能默认图表集（{len(chart_pipeline_config)} 个图表）",
+                        )
                 if chart_pipeline_config:
                     self._log("chart_pipeline", f"开始生成 {len(chart_pipeline_config)} 个图表...")
-                    await self._publish(f"📈 图表管线：正在生成 {len(chart_pipeline_config)} 个可视化图表...")
+                    await self._publish(
+                        f"📈 图表管线：正在生成 {len(chart_pipeline_config)} 个可视化图表..."
+                    )
                     self._update_progress("charting", 0)
                     chart_results = await self._run_chart_pipeline(
                         chart_pipeline_config,
@@ -825,7 +1107,10 @@ class WorkflowEngine:
                     )
                     self._update_progress("charting", 100)
                     chart_count = len([c for c in chart_results.values() if c.get("success")])
-                    self._log("chart_pipeline", f"图表生成完成: {chart_count}/{len(chart_pipeline_config)} 成功")
+                    self._log(
+                        "chart_pipeline",
+                        f"图表生成完成: {chart_count}/{len(chart_pipeline_config)} 成功",
+                    )
                     await self._publish(f"📈 图表管线完成: {chart_count} 个图表已生成")
                 result["charts"] = chart_results
 
@@ -842,52 +1127,140 @@ class WorkflowEngine:
             if exec_result.success and exec_result.output:
                 exec_summary = f"\n\n代码执行结果：\n{exec_result.output[:500]}"
 
-            # 将图表信息传递给 Writer（含文件名，确保论文中嵌入图片引用）
+            # 将图表信息传递给 Writer（含编号、描述、文件名，确保论文中嵌入完整图表引用）
             chart_context = ""
-            # 收集所有图表文件名（主代码 + 图表管线）
-            all_chart_figures = list(result.get("execution_result", {}).get("figures", []))
-            if chart_results:
-                chart_items = []
-                for chart_id, cr in chart_results.items():
-                    if cr.get("success"):
-                        exec_r = cr.get("execution_result", {})
-                        chart_figs = exec_r.get("figures", []) if isinstance(exec_r, dict) else []
-                        fig_names = [os.path.basename(f) for f in chart_figs if os.path.isfile(f)]
-                        all_chart_figures.extend(chart_figs if isinstance(chart_figs, list) else [])
-                        chart_items.append(
-                            f"### {chart_id}\n"
-                            f"图片文件: {', '.join(fig_names) if fig_names else '(图表已生成)'}\n"
-                            f"```python\n{cr.get('code', '')[:200]}\n```"
-                        )
-                if chart_items:
-                    # 关键：告诉 Writer 用 Markdown 图片语法嵌入
-                    all_fig_names = [os.path.basename(f) for f in all_chart_figures if os.path.isfile(f)]
-                    embed_instruction = ""
-                    if all_fig_names:
-                        embed_instruction = (
-                            "\n\n**重要：请在论文正文相应位置使用以下 Markdown 图片语法嵌入可视化图表：**\n"
-                            + "\n".join(f"![{name.split('.')[0]}]({name})" for name in all_fig_names)
-                            + "\n（图片文件已生成在工作目录，直接使用文件名引用即可）\n"
-                        )
-                    chart_context = (
-                        "\n\n## 已生成的可视化图表\n\n"
-                        + embed_instruction
-                        + "\n" + "\n\n".join(chart_items)
+            chart_items = []
+            all_chart_figures = []
+            figure_counter = 0  # 统一的图表编号（跨主代码 + 图表管线）
+
+            # ── 收集主代码执行产生的图表 ──
+            main_code_figures = list((result.get("execution_result") or {}).get("figures", []))
+            if main_code_figures:
+                main_fig_names = []
+                for f in main_code_figures:
+                    if os.path.isfile(f):
+                        fname = os.path.basename(f)
+                        all_chart_figures.append(f)
+                        main_fig_names.append(fname)
+                if main_fig_names:
+                    figure_counter += 1
+                    desc = f"图{figure_counter}：模型计算结果"
+                    chart_items.append(
+                        f"### {desc}\n"
+                        f"- **图片文件**: {', '.join(main_fig_names)}\n"
+                        f"- **嵌入语法**: {' / '.join(f'![{desc}]({fn})' for fn in main_fig_names)}\n"
+                        f"- **图表说明**: 此图由主代码执行产生，展示了模型的计算结果，请在论文正文中引用并分析。\n"
                     )
+
+            # ── 收集图表管线产生的图表 ──
+            if chart_results:
+                sorted_charts = sorted(
+                    [(cid, cr) for cid, cr in chart_results.items() if cr.get("success")],
+                    key=lambda x: x[1].get("figure_number", 99),
+                )
+                for _chart_id, cr in sorted_charts:
+                    exec_r = cr.get("execution_result", {}) or {}
+                    chart_figs = exec_r.get("figures", []) if isinstance(exec_r, dict) else []
+                    fig_names = [os.path.basename(f) for f in chart_figs if os.path.isfile(f)]
+                    # 去重：避免与主代码图表重复计数
+                    for f in chart_figs:
+                        if isinstance(f, str) and os.path.isfile(f) and f not in all_chart_figures:
+                            all_chart_figures.append(f)
+
+                    figure_counter += 1
+                    desc = cr.get("description", f"图{figure_counter}")
+                    # 更新描述中的编号，确保与统一编号一致
+                    desc = re.sub(r"^图\d+", f"图{figure_counter}", desc)
+
+                    embed_syntax = (
+                        " / ".join(f"![{desc}]({fn})" for fn in fig_names)
+                        if fig_names
+                        else f"![{desc}](图表{figure_counter}.png)"
+                    )
+                    chart_items.append(
+                        f"### {desc}\n"
+                        f"- **图片文件**: {', '.join(fig_names) if fig_names else '(图表已生成，文件名见代码)'}\n"
+                        f"- **嵌入语法**: {embed_syntax}\n"
+                        f"- **图表说明**: 此图展示了{desc.split('：', 1)[1] if '：' in desc else '相关结果'}，请在论文正文中引用并分析。\n"
+                    )
+
+            # ── 构建传给 Writer 的图表上下文 ──
+            if chart_items:
+                all_fig_names = [
+                    os.path.basename(f) for f in all_chart_figures if os.path.isfile(f)
+                ]
+                # 去重文件名
+                seen_names = set()
+                unique_fig_names = []
+                for n in all_fig_names:
+                    if n not in seen_names:
+                        seen_names.add(n)
+                        unique_fig_names.append(n)
+
+                embed_lines = []
+                for _i, name in enumerate(unique_fig_names):
+                    # 使用文件名无后缀部分作为引用标签
+                    label = os.path.splitext(name)[0]
+                    embed_lines.append(f"![{label}]({name})")
+
+                embed_instruction = (
+                    "\n\n**📌 图表嵌入要求（必须遵守，否则论文不合格）：**\n"
+                    "1. ⚠️ 你必须使用 Markdown 图片语法 `![描述](文件名.png)` 将以下每个图表嵌入论文正文\n"
+                    "2. 以下是必须嵌入的图表及对应文件名（使用准确的文件名，不要编造）：\n\n"
+                    + "\n".join(f"   **{i + 1}.** `{line}`" for i, line in enumerate(embed_lines))
+                    + "\n\n"
+                    "3. 每个图表必须有编号和标题（如：**图1：收敛曲线对比**）\n"
+                    "4. 每个图表前后至少要有2-3句分析性文字\n"
+                    "5. 图表放在相应章节的文字之后，不要集中放在文末\n"
+                    "6. ⚠️ 禁止只描述图表而不嵌入 — 必须使用 ![]() 语法\n"
+                )
+                chart_context = (
+                    "\n\n## 📊 已生成的可视化图表（必须嵌入论文）\n\n"
+                    + embed_instruction
+                    + "\n### 图表清单\n\n"
+                    + "\n".join(chart_items)
+                )
 
             paper = await self._chat(
                 self._get_llm("writer"),
                 prompts.writer + notes_context,
-                f"请撰写完整的数学建模论文（不少于3000字，争取达到5000-8000字）：\n\n问题：{problem_text}\n\n模型：{model}{exec_summary}{chart_context}\n\n参考文献：\n{refs}" if refs else f"请撰写完整的数学建模论文（不少于3000字，争取达到5000-8000字）：\n\n问题：{problem_text}\n\n模型：{model}{exec_summary}{chart_context}",
+                f"请撰写完整的数学建模论文（12000-20000字）：\n\n问题：{problem_text}\n\n模型：{model}{exec_summary}{chart_context}\n\n参考文献：\n{refs}"
+                if refs
+                else f"请撰写完整的数学建模论文（12000-20000字）：\n\n问题：{problem_text}\n\n模型：{model}{exec_summary}{chart_context}",
                 max_tokens=TOKEN_BUDGET["paper"],
             )
+
+            # ── 后处理：检查并补救论文中缺失的图表嵌入 ──
+            missing_figures = []
+            for fpath in all_chart_figures:
+                if os.path.isfile(fpath):
+                    fname = os.path.basename(fpath)
+                    # 检查论文中是否引用了该文件
+                    if fname not in paper:
+                        missing_figures.append(fname)
+
+            if missing_figures:
+                self._log(
+                    "writer",
+                    f"论文中缺少 {len(missing_figures)} 个图表引用，自动追加: {', '.join(missing_figures)}",
+                    "warning",
+                )
+                appendix = "\n\n---\n\n## 📊 图表附录（自动补全）\n\n"
+                appendix += "> ⚠️ 以下图表在论文正文中未被引用，系统已自动附加。建议手动编辑论文将图表嵌入对应章节。\n\n"
+                for i, fname in enumerate(missing_figures, 1):
+                    label = os.path.splitext(fname)[0].replace("_", " ").title()
+                    appendix += f"![图{len(all_chart_figures) - len(missing_figures) + i}：{label}]({fname})\n\n"
+                paper += appendix
+
             result["paper"] = {"content": paper, "format": "markdown"}
             self._update_progress("paper", 100)
 
             # 📊 评估论文质量
             self._log("evaluator", "评估论文质量...")
             paper_eval = self.evaluator.evaluator.evaluate_paper(paper, problem_text)
-            self._log("evaluator", f"论文评分: {paper_eval.score}/100 {'✓' if paper_eval.passed else '⚠️'}")
+            self._log(
+                "evaluator", f"论文评分: {paper_eval.score}/100 {'✓' if paper_eval.passed else '⚠️'}"
+            )
             if paper_eval.issues:
                 for issue in paper_eval.issues[:3]:
                     self._log("evaluator", f"  [{issue['severity']}] {issue['message']}", "warning")
@@ -902,19 +1275,31 @@ class WorkflowEngine:
             if exec_result.success and paper:
                 try:
                     self._log("evaluator", "🔍 正在检查代码-论文一致性...")
-                    consistency_eval = await self.evaluator.evaluator.evaluate_code_paper_consistency(
-                        code=code,
-                        code_output=exec_result.output[:3000] if exec_result.output else "",
-                        paper_content=paper[:5000],
-                        llm_chat=lambda sp, up: self._chat(
-                            self._get_llm("coordinator"), sp, up,
-                            max_tokens=2000, use_cache=False,
-                        ),
+                    consistency_eval = (
+                        await self.evaluator.evaluator.evaluate_code_paper_consistency(
+                            code=code,
+                            code_output=exec_result.output[:3000] if exec_result.output else "",
+                            paper_content=paper[:5000],
+                            llm_chat=lambda sp, up: self._chat(
+                                self._get_llm("coordinator"),
+                                sp,
+                                up,
+                                max_tokens=2000,
+                                use_cache=False,
+                            ),
+                        )
                     )
-                    self._log("evaluator", f"代码-论文一致性: {consistency_eval.score}/100 {'✓' if consistency_eval.passed else '⚠️'}")
+                    self._log(
+                        "evaluator",
+                        f"代码-论文一致性: {consistency_eval.score}/100 {'✓' if consistency_eval.passed else '⚠️'}",
+                    )
                     if consistency_eval.issues:
                         for issue in consistency_eval.issues[:3]:
-                            self._log("evaluator", f"  [{issue['severity']}] {issue['message']}", "warning")
+                            self._log(
+                                "evaluator",
+                                f"  [{issue['severity']}] {issue['message']}",
+                                "warning",
+                            )
                     result["_evaluation"]["code_paper_consistency"] = {
                         "score": consistency_eval.score,
                         "passed": consistency_eval.passed,
@@ -928,14 +1313,24 @@ class WorkflowEngine:
                     formula_eval = await self.evaluator.evaluator.evaluate_formula_consistency(
                         model_content=model,
                         llm_chat=lambda sp, up: self._chat(
-                            self._get_llm("coordinator"), sp, up,
-                            max_tokens=2000, use_cache=False,
+                            self._get_llm("coordinator"),
+                            sp,
+                            up,
+                            max_tokens=2000,
+                            use_cache=False,
                         ),
                     )
-                    self._log("evaluator", f"公式自洽性: {formula_eval.score}/100 {'✓' if formula_eval.passed else '⚠️'}")
+                    self._log(
+                        "evaluator",
+                        f"公式自洽性: {formula_eval.score}/100 {'✓' if formula_eval.passed else '⚠️'}",
+                    )
                     if formula_eval.issues:
                         for issue in formula_eval.issues[:3]:
-                            self._log("evaluator", f"  [{issue['severity']}] {issue['message']}", "warning")
+                            self._log(
+                                "evaluator",
+                                f"  [{issue['severity']}] {issue['message']}",
+                                "warning",
+                            )
                     result["_evaluation"]["formula_consistency"] = {
                         "score": formula_eval.score,
                         "passed": formula_eval.passed,
@@ -946,7 +1341,8 @@ class WorkflowEngine:
 
             # HIL: 论文阶段检查点（最终确认）
             hil_action = await self._hil_checkpoint(
-                "paper", "writer",
+                "paper",
+                "writer",
                 "论文撰写完成，请确认最终结果。",
                 paper[:500],
             )
@@ -956,7 +1352,7 @@ class WorkflowEngine:
                     self._get_llm("writer"),
                     prompts.writer,
                     f"请根据用户反馈重新撰写完整的数学建模论文：\n\n问题：{problem_text}\n\n模型：{model}{exec_summary}\n\n用户反馈：请改进论文质量，修正问题",
-                    max_tokens=TOKEN_BUDGET["retry"],
+                    max_tokens=TOKEN_BUDGET["paper"],
                 )
                 result["paper"] = {"content": paper, "format": "markdown"}
 
@@ -965,7 +1361,7 @@ class WorkflowEngine:
 
             # 聚合所有图片（主代码 + 图表管线）
             all_figures = list(result.get("execution_result", {}).get("figures", []))
-            for chart_id, cr in chart_results.items():
+            for _chart_id, cr in chart_results.items():
                 chart_figures = cr.get("execution_result", {}).get("figures", [])
                 all_figures.extend(chart_figures)
             if all_figures:
@@ -974,7 +1370,9 @@ class WorkflowEngine:
             return result
 
         except Exception as e:
-            logger.error(f"Workflow failed: {e}")
+            import traceback
+
+            logger.error(f"Workflow failed: {e}\n{traceback.format_exc()}")
             await self._publish(f"工作流失败: {str(e)}", "error")
             raise
 

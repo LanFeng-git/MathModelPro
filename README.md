@@ -28,7 +28,18 @@ MathModelPro 是一个面向数学建模竞赛的 AI 辅助平台，采用 **4 �
 - 📚 **文献管理** — 独立文献数据库，DOI 去重，BibTeX / GB/T 7714 参考文献导出
 - 🔍 **RAG 知识库** — ChromaDB 向量检索 + TF-IDF 关键词双模式，辅助建模决策
 - 📝 **论文自动生成** — Word + PDF 双格式输出，中文论文 3000+ 字
-- ⏸️ **断点续传** — 四阶段检查点，支持暂停/恢复/重试
+- 🛡️ **阶段质量门禁** — 分析 / 建模 / 代码 / 论文四阶段自动评分，未通过可自动反馈重跑，并在任务详情“质量”页展示报告
+- 🪙 **Token 用量统计** — 按 Agent 累计 token 消耗，断点续跑不丢账、不重复计费
+- ♻️ **中断任务自动恢复** — 服务重启后遗留的运行中任务自动转为“已暂停”，可在界面点击“继续”从断点续跑
+- ⏸️ **断点续传** — 四阶段产物与质量记录持久化，暂停后“继续”会跳过已完成阶段，不重复消耗 Token
+- 🙋 **人机协作审批（HIL）** — 创建任务时可启用并勾选审批阶段，在关键阶段暂停等待确认、编辑（论文）、追问、重新生成或中止
+- 🔁 **LLM 调用容错** — 超时/限流/服务端错误自动指数退避重试，重试耗尽后可依次降级到备选模型
+- 📚 **自动文献检索与引用** — 分析完成后自动检索 OpenAlex 参考文献并落库，建模与论文阶段注入可引用文献列表
+- 🔬 **论文一致性审校** — 论文完成后用 LLM 检查代码输出与论文数值一致性、公式自洽性，不通过自动带反馈修复并复评
+- 🧾 **重试明细与成本控制** — 质量报告记录每次修复前后分数与额外 token 消耗；支持 `MATHMODEL_TOKEN_BUDGET` 预算上限
+- ♻️ **单阶段重跑** — 任务完成后可在质量报告里选择“重跑此阶段及后续”，复用前置阶段产物并附带修改意见
+- 🔒 **代码沙箱执行加固** — 执行子进程清洗敏感环境变量（API Key/Token/PYTHONPATH），强制 UTF-8 与 Matplotlib Agg 无头后端
+- 🗂️ **运行版本历史与回滚** — 每次成功生成自动保存快照（论文/代码/图表/质量报告/Token/断点），可在“版本”页还原到任意历史版本
 - 🌐 **实时通信** — WebSocket 实时日志推送 + SSE 流式对话
 - 📎 **附件解析** — 上传 PDF/Word 自动提取文本，注入问题分析
 
@@ -68,6 +79,24 @@ cp backend/data/config.example.json backend/data/config.json
 # 编辑 config.json，填入你的 API Key
 # 支持任意兼容 OpenAI API 的服务（DeepSeek / OpenAI / 本地模型等）
 ```
+
+可选的质量门禁配置（环境变量）：
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `MATHMODEL_QUALITY_MODE` | `full` | `full` 未通过自动反馈重试；`shadow` 只评估记录；`off` 关闭 |
+| `MATHMODEL_QUALITY_MAX_RETRIES` | `1` | 单阶段最多自动修复次数（0-3） |
+| `MATHMODEL_HIL_STAGES` | `modeling` | 未指定任务级 `hil_stages` 时的默认审批阶段，逗号分隔：`analysis,modeling,coding,paper` |
+| `MATHMODEL_HIL_TIMEOUT` | `300` | 单次人工审批等待秒数，超时自动确认继续 |
+| `MATHMODEL_LLM_MAX_RETRIES` | `1` | 每个模型瞬时错误后的额外重试次数（0-5） |
+| `MATHMODEL_LLM_RETRY_BASE_DELAY` | `1.0` | 重试指数退避的基础秒数（0-30） |
+| `MATHMODEL_LLM_FALLBACK_MODELS` | 空 | 主模型重试耗尽后依次尝试的模型 ID（逗号分隔，复用该 Agent 的 Key 与 base_url） |
+| `MATHMODEL_AUTO_LITERATURE` | `1` | 是否在分析后自动检索参考文献；`0/false/off` 关闭 |
+| `MATHMODEL_LITERATURE_LIMIT` | `5` | 单次自动检索返回文献数（1-20） |
+| `MATHMODEL_LITERATURE_TIMEOUT` | `12` | 自动检索超时秒数，超时/失败按空结果降级、不阻塞主流程 |
+| `MATHMODEL_CONSISTENCY_AUDIT` | `1` | 论文完成后是否执行 LLM 一致性审校；`0/false/off` 关闭（质量门禁为 off 时自动跳过） |
+| `MATHMODEL_CONSISTENCY_MAX_RETRIES` | `1` | 一致性审校不通过后自动修复论文并复评的次数（0-2，仅 `full` 模式生效） |
+| `MATHMODEL_TOKEN_BUDGET` | `0` | 单任务累计 token 预算，`0` 表示不限；阶段边界检查，超限失败并保留断点，提高预算后可续跑 |
 
 ### 3. 一键启动
 

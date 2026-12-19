@@ -15,12 +15,9 @@ BeautifulSoup HTML 解析，返回与 LiteratureSearch 兼容的 Paper 列表。
 
 import asyncio
 import json
-import os
 import re
 import time
-import uuid
 from pathlib import Path
-from typing import List, Optional
 
 import httpx
 from bs4 import BeautifulSoup
@@ -28,6 +25,7 @@ from loguru import logger
 
 try:
     from playwright.async_api import async_playwright
+
     PLAYWRIGHT_AVAILABLE = True
 except ImportError:
     PLAYWRIGHT_AVAILABLE = False
@@ -76,11 +74,11 @@ class CnkiSearch:
 
     def __init__(
         self,
-        cookie_dir: Optional[str] = None,
-        proxy: Optional[str] = None,
+        cookie_dir: str | None = None,
+        proxy: str | None = None,
         request_interval: float = 1.5,
         max_retries: int = 3,
-        debug_dir: Optional[str] = None,
+        debug_dir: str | None = None,
     ):
         """初始化知网搜索引擎。
 
@@ -92,20 +90,18 @@ class CnkiSearch:
             debug_dir: 调试目录，保存原始 HTML 响应用于排查解析问题。
         """
         self._cookie_dir = cookie_dir
-        self._cookie_file = (
-            Path(cookie_dir) / "cnki_cookies.json" if cookie_dir else None
-        )
+        self._cookie_file = Path(cookie_dir) / "cnki_cookies.json" if cookie_dir else None
         self._proxy = proxy
         self._request_interval = request_interval
         self._max_retries = max_retries
         self._debug_dir = Path(debug_dir) if debug_dir else None
         self._last_request_time = 0.0
         self._lock = asyncio.Lock()
-        self._client: Optional[httpx.AsyncClient] = None
+        self._client: httpx.AsyncClient | None = None
 
     # ── 公开接口 ──────────────────────────────────────
 
-    async def search(self, query: str, limit: int = 10) -> List[Paper]:
+    async def search(self, query: str, limit: int = 10) -> list[Paper]:
         """搜索知网文献。
 
         Args:
@@ -121,7 +117,7 @@ class CnkiSearch:
         client = await self._get_client()
         page_limit = max(1, (limit + self.RESULTS_PER_PAGE - 1) // self.RESULTS_PER_PAGE)
 
-        all_papers: List[Paper] = []
+        all_papers: list[Paper] = []
 
         for page in range(1, page_limit + 1):
             try:
@@ -136,9 +132,7 @@ class CnkiSearch:
 
         return all_papers[:limit]
 
-    async def search_math_modeling(
-        self, topic: str, limit: int = 5
-    ) -> List[Paper]:
+    async def search_math_modeling(self, topic: str, limit: int = 5) -> list[Paper]:
         """搜索数学建模相关文献。
 
         Args:
@@ -195,15 +189,11 @@ class CnkiSearch:
                     logger.info("知网会话建立成功")
                     self._save_cookies(client)
                     return True
-                logger.warning(
-                    f"知网首页返回 {resp.status_code}（第 {attempt + 1} 次）"
-                )
+                logger.warning(f"知网首页返回 {resp.status_code}（第 {attempt + 1} 次）")
             except Exception as e:
-                logger.warning(
-                    f"知网会话建立失败（第 {attempt + 1} 次）: {e}"
-                )
+                logger.warning(f"知网会话建立失败（第 {attempt + 1} 次）: {e}")
                 if attempt < self._max_retries - 1:
-                    await asyncio.sleep(2 ** attempt)
+                    await asyncio.sleep(2**attempt)
 
         logger.warning("知网会话建立失败，将使用无 Cookie 模式")
         return False
@@ -215,7 +205,7 @@ class CnkiSearch:
         client: httpx.AsyncClient,
         query: str,
         page: int = 1,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """搜索单页结果。依次尝试多种检索模式。
 
         Args:
@@ -265,7 +255,7 @@ class CnkiSearch:
         client: httpx.AsyncClient,
         query: str,
         page: int = 1,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """POST 模式检索知网文献。
 
         向 /kns8s/search 发送 POST 请求，参数模拟浏览器行为。
@@ -343,7 +333,7 @@ class CnkiSearch:
         client: httpx.AsyncClient,
         query: str,
         page: int = 1,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """GET 模式检索（新版知网页面）。
 
         知网新版检索页通过 URL 参数传递查询。
@@ -376,7 +366,7 @@ class CnkiSearch:
         self,
         client: httpx.AsyncClient,
         query: str,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """最简 GET 模式（最后兜底）。"""
         await self._throttle()
 
@@ -397,7 +387,7 @@ class CnkiSearch:
 
     # ── HTML 解析 ──────────────────────────────────────
 
-    def _parse_html(self, html: str, limit: int = 20) -> List[Paper]:
+    def _parse_html(self, html: str, limit: int = 20) -> list[Paper]:
         """解析知网检索结果 HTML。
 
         知网检索结果页的关键 HTML 结构（可能随版本变化）：
@@ -412,7 +402,7 @@ class CnkiSearch:
             Paper 列表。
         """
         soup = BeautifulSoup(html, "lxml")
-        papers: List[Paper] = []
+        papers: list[Paper] = []
 
         # ── 尝试多种选择器（兼容不同版本的知网页面）──
 
@@ -423,9 +413,7 @@ class CnkiSearch:
             rows = soup.select("tr.result-row, tr.result-item")
         if not rows:
             # 模式 C：表格行（旧版）
-            result_table = soup.select_one(
-                "table.result-table-list, div.result-table-list"
-            )
+            result_table = soup.select_one("table.result-table-list, div.result-table-list")
             if result_table:
                 rows = result_table.select("tr")[1:]  # 跳过表头
 
@@ -454,7 +442,7 @@ class CnkiSearch:
         logger.info(f"知网检索解析到 {len(papers)} 篇文献")
         return papers
 
-    def _parse_row(self, row) -> Optional[Paper]:
+    def _parse_row(self, row) -> Paper | None:
         """解析单行结果。
 
         知网结果行的典型 <td> 结构：
@@ -519,16 +507,14 @@ class CnkiSearch:
     # ── 字段提取辅助方法 ──────────────────────────────
 
     @staticmethod
-    def _extract_authors(row, row_text: str) -> List[str]:
+    def _extract_authors(row, row_text: str) -> list[str]:
         """从结果行提取作者列表。
 
         作者通常出现在标题之后、期刊名之前。
         知网的作者格式：张三, 李四, 王五 或 张三;李四;王五
         """
         # 尝试从特定的作者元素提取
-        author_tag = row.select_one(
-            "td.author, span.author, .author, [class*='author']"
-        )
+        author_tag = row.select_one("td.author, span.author, .author, [class*='author']")
         if author_tag:
             text = author_tag.get_text(strip=True)
             if text:
@@ -575,9 +561,7 @@ class CnkiSearch:
     @staticmethod
     def _extract_citations(row) -> int:
         """从结果行提取被引次数。"""
-        cite_tag = row.select_one(
-            "td.cite, span.cite, .cite, [class*='cite'], [class*='引用']"
-        )
+        cite_tag = row.select_one("td.cite, span.cite, .cite, [class*='cite'], [class*='引用']")
         if cite_tag:
             text = cite_tag.get_text(strip=True)
             match = re.search(r"\d+", text)
@@ -604,7 +588,7 @@ class CnkiSearch:
             return match.group(0)
         return ""
 
-    def _parse_fallback(self, soup: BeautifulSoup, limit: int) -> List[Paper]:
+    def _parse_fallback(self, soup: BeautifulSoup, limit: int) -> list[Paper]:
         """兜底解析：从页面全文提取任何可能的文献链接。"""
         papers = []
         seen = set()
@@ -702,7 +686,7 @@ class CnkiSearch:
         self,
         query: str,
         page: int = 1,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """使用 Playwright Chromium 无头浏览器搜索知网。
 
         这是绕过知网 JS 安全验证（CAPTCHA）的关键方法：
@@ -771,7 +755,8 @@ class CnkiSearch:
                     )
                     # 点击搜索按钮
                     await page_obj.click(
-                        "input[type='submit'], button.search-btn, input[type='button'][value*='搜索']",
+                        "input[type='submit'], button.search-btn, "
+                        "input[type='button'][value*='搜索']",
                         timeout=3000,
                     )
                 except Exception:
@@ -810,8 +795,8 @@ class CnkiSearch:
                         screenshot = self._debug_dir / f"cnki_error_{int(time.time())}.png"
                         await page_obj.screenshot(path=str(screenshot))
                         logger.info(f"错误截图已保存: {screenshot}")
-                except Exception:
-                    pass
+                except Exception as e2:
+                    logger.debug("错误截图保存失败: %s", e2)
                 raise
 
             finally:
@@ -826,7 +811,7 @@ class CnkiSearch:
         self,
         client: httpx.AsyncClient,
         query: str,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """百度学术搜索（中国最可靠的学术搜索兜底方案）。
 
         百度学术相比知网的优势：
@@ -860,7 +845,7 @@ class CnkiSearch:
         self._save_debug_html("baidu_scholar", resp.text)
         return self._parse_baidu_html(resp.text)
 
-    def _parse_baidu_html(self, html: str, limit: int = 20) -> List[Paper]:
+    def _parse_baidu_html(self, html: str, limit: int = 20) -> list[Paper]:
         """解析百度学术搜索结果 HTML。
 
         百度学术结果结构：
@@ -872,7 +857,7 @@ class CnkiSearch:
         </div>
         """
         soup = BeautifulSoup(html, "lxml")
-        papers: List[Paper] = []
+        papers: list[Paper] = []
 
         for item in soup.select("div.result, div.sc_default_result"):
             if len(papers) >= limit:
@@ -890,9 +875,7 @@ class CnkiSearch:
                 url = title_tag.get("href", "")
 
                 # 作者/期刊/年份信息
-                info_tag = item.select_one(
-                    "div.sc_info, div.info, div.author_wr, p.author_text"
-                )
+                info_tag = item.select_one("div.sc_info, div.info, div.author_wr, p.author_text")
                 authors = []
                 year = 0
                 journal = ""

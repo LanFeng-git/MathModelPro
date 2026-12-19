@@ -1,13 +1,14 @@
 """建模竞赛日历 — 全年竞赛时间轴"""
 
-from typing import Dict, Any, List
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 
 @dataclass
 class Competition:
     """竞赛信息"""
+
     id: str
     name: str
     name_en: str
@@ -21,10 +22,10 @@ class Competition:
     difficulty: str  # 初级/中级/高级
     prizes: str = ""
     website: str = ""
-    tips: List[str] = field(default_factory=list)
+    tips: list[str] = field(default_factory=list)
 
 
-COMPETITIONS: List[Competition] = [
+COMPETITIONS: list[Competition] = [
     Competition(
         id="cumcm",
         name="全国大学生数学建模竞赛（国赛）",
@@ -38,7 +39,11 @@ COMPETITIONS: List[Competition] = [
         description="国内规模最大的数学建模竞赛，每年9月举行，分A/B/C三题。",
         difficulty="高级",
         prizes="国家一/二/三等奖",
-        tips=["A题偏连续建模，B题偏离散建模，C题偏数据分析", "论文格式要求严格，注意排版", "72小时赛程，合理分配时间"],
+        tips=[
+            "A题偏连续建模，B题偏离散建模，C题偏数据分析",
+            "论文格式要求严格，注意排版",
+            "72小时赛程，合理分配时间",
+        ],
     ),
     Competition(
         id="mcm_icm",
@@ -149,7 +154,7 @@ class CompetitionCalendar:
     def __init__(self):
         self.competitions = {c.id: c for c in COMPETITIONS}
 
-    def get_all(self) -> List[Dict[str, Any]]:
+    def get_all(self) -> list[dict[str, Any]]:
         """获取所有竞赛"""
         return [
             {
@@ -168,7 +173,7 @@ class CompetitionCalendar:
             for c in sorted(COMPETITIONS, key=lambda x: x.month)
         ]
 
-    def get_competition(self, comp_id: str) -> Dict[str, Any] | None:
+    def get_competition(self, comp_id: str) -> dict[str, Any] | None:
         """获取竞赛详情"""
         c = self.competitions.get(comp_id)
         if not c:
@@ -190,7 +195,7 @@ class CompetitionCalendar:
             "tips": c.tips,
         }
 
-    def get_upcoming(self, current_month: int = None) -> List[Dict[str, Any]]:
+    def get_upcoming(self, current_month: int = None) -> list[dict[str, Any]]:
         """获取即将开始的竞赛"""
         if current_month is None:
             current_month = datetime.now().month
@@ -198,18 +203,20 @@ class CompetitionCalendar:
         upcoming = []
         for c in COMPETITIONS:
             months_away = (c.month - current_month) % 12
-            upcoming.append({
-                "id": c.id,
-                "name": c.name,
-                "month": c.month,
-                "difficulty": c.difficulty,
-                "months_away": months_away,
-            })
+            upcoming.append(
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "month": c.month,
+                    "difficulty": c.difficulty,
+                    "months_away": months_away,
+                }
+            )
 
         upcoming.sort(key=lambda x: x["months_away"])
         return upcoming
 
-    def get_by_difficulty(self, difficulty: str) -> List[Dict[str, Any]]:
+    def get_by_difficulty(self, difficulty: str) -> list[dict[str, Any]]:
         """按难度筛选"""
         return [
             {

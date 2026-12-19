@@ -1,9 +1,8 @@
 """文档解析工具 — 从 PDF / DOCX / DOC 提取文本（零成本，纯本地，稳定优先）"""
 
+import logging
 import os
 import subprocess
-import logging
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +60,7 @@ def extract_text_from_doc(file_path: str) -> str:
     """从旧格式 .doc 文件提取文本，多级降级策略"""
     # 策略 1: 尝试 antiword（Linux/Mac，最稳定）
     try:
-        result = subprocess.run(
-            ["antiword", file_path],
-            capture_output=True, text=True, timeout=30
-        )
+        result = subprocess.run(["antiword", file_path], capture_output=True, text=True, timeout=30)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     except FileNotFoundError:
@@ -79,10 +75,7 @@ def extract_text_from_doc(file_path: str) -> str:
 
     # 策略 3: 使用子进程调用 catdoc（另一个常见的 Linux .doc 工具）
     try:
-        result = subprocess.run(
-            ["catdoc", file_path],
-            capture_output=True, text=True, timeout=30
-        )
+        result = subprocess.run(["catdoc", file_path], capture_output=True, text=True, timeout=30)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     except FileNotFoundError:
@@ -111,7 +104,6 @@ def _extract_raw_text_from_binary(file_path: str) -> str:
         return ""
 
     # 尝试 UTF-8 解码，提取连续的可打印字符块
-    result_parts: list[str] = []
     current_chunk: list[str] = []
 
     for byte in data:
@@ -122,7 +114,7 @@ def _extract_raw_text_from_binary(file_path: str) -> str:
                 current_chunk.append(char)
                 continue
             except Exception:
-                pass
+                pass  # 逐字节 ASCII 解码失败是正常的（多字节 UTF-8 字符）
 
     # 将收集的字符转为字符串
     raw = "".join(current_chunk)
@@ -137,6 +129,65 @@ def _extract_raw_text_from_binary(file_path: str) -> str:
             clean_lines.append(stripped)
 
     return "\n".join(clean_lines)
+
+
+def extract_table_preview(file_path: str, max_rows: int = 50) -> str:
+    """从 xlsx/csv 提取表格数据预览文本
+
+    参数:
+        file_path: 文件路径
+        max_rows: 最大读取行数（防止大文件撑爆上下文）
+
+    返回:
+        格式化的表格预览字符串，包含列名和前 N 行数据
+        失败时返回空字符串
+    """
+    ext = os.path.splitext(file_path)[1].lower()
+    filename = os.path.basename(file_path)
+
+    try:
+        import pandas as pd
+    except ImportError:
+        logger.warning("pandas 未安装，跳过表格数据提取")
+        return ""
+
+    try:
+        if ext == ".csv":
+            # 尝试多种编码
+            for encoding in ["utf-8", "gbk", "gb2312", "latin-1"]:
+                try:
+                    df = pd.read_csv(file_path, encoding=encoding, nrows=max_rows)
+                    break
+                except (UnicodeDecodeError, UnicodeError):
+                    continue
+            else:
+                df = pd.read_csv(file_path, encoding="utf-8", errors="replace", nrows=max_rows)
+        elif ext in (".xlsx", ".xls"):
+            df = pd.read_excel(file_path, nrows=max_rows)
+        else:
+            return ""
+
+        rows, cols = df.shape
+        header = f"【{filename}】— {rows} 行 × {cols} 列"
+        # 截断过长的列名和单元格内容，防止撑爆上下文
+        pd.set_option("display.max_colwidth", 40)
+        pd.set_option("display.max_columns", 20)
+        pd.set_option("display.width", 200)
+        table_text = df.to_string(index=False)
+
+        # 如果数据超过 max_rows，追加提示
+        total_note = ""
+        if rows >= max_rows:
+            total_note = (
+                f"\n（仅展示前 {max_rows} 行，完整数据请在代码中使用 "
+                f"pd.read_excel('{filename}') 或 pd.read_csv('{filename}') 读取）"
+            )
+
+        return f"{header}\n{table_text}{total_note}"
+
+    except Exception as e:
+        logger.warning(f"表格数据提取失败 ({file_path}): {e}")
+        return ""
 
 
 def parse_uploaded_file(file_path: str) -> dict:
@@ -173,7 +224,10 @@ def parse_uploaded_file(file_path: str) -> dict:
         result["extracted_text"] = extract_text_from_docx(file_path)
     elif ext == ".doc":
         result["extracted_text"] = extract_text_from_doc(file_path)
-    # xlsx/csv/txt 等数据文件不提取文本，保持原样
+    elif ext in DATA_FILE_EXTENSIONS:
+        # 表格数据文件：提取前 50 行预览文本，供 LLM 了解数据结构
+        result["extracted_text"] = extract_table_preview(file_path)
+        result["is_text_source"] = True  # 数据预览也算文本来源
 
     if result["is_text_source"] and not result["extracted_text"]:
         result["error"] = "未能提取到文本内容（可能是扫描版 PDF 或旧格式文档）"

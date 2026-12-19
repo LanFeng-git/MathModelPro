@@ -2,45 +2,58 @@
 
 import asyncio
 import uuid
-from typing import Dict, Any, Optional, Callable, List
-from dataclasses import dataclass, field
-from enum import Enum
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
 from loguru import logger
 
 
-class DecisionAction(str, Enum):
+class DecisionAction(StrEnum):
     """决策动作"""
-    CONFIRM = "confirm"        # 确认继续
-    EDIT = "edit"              # 编辑后继续
+
+    CONFIRM = "confirm"  # 确认继续
+    EDIT = "edit"  # 编辑后继续
     REGENERATE = "regenerate"  # 重新生成
-    ASK = "ask"                # 追问
-    SKIP = "skip"              # 跳过此阶段
-    ABORT = "abort"            # 中止流程
+    ASK = "ask"  # 追问
+    SKIP = "skip"  # 跳过此阶段
+    ABORT = "abort"  # 中止流程
+
+
+class HILAbortedError(Exception):
+    """用户在 HIL 检查点选择中止任务。"""
+
+    def __init__(self, phase: str = ""):
+        self.phase = phase
+        super().__init__(f"用户中止任务（阶段: {phase or 'unknown'}）")
 
 
 @dataclass
 class HILCheckpoint:
     """HIL 检查点"""
+
     id: str
-    phase: str           # analysis / modeling / coding / paper
-    agent: str           # coordinator / modeler / coder / writer
-    question: str        # 向用户展示的问题
-    preview: str         # 预览内容（Agent 的输出）
-    options: List[str]   # 可选动作
+    phase: str  # analysis / modeling / coding / paper
+    agent: str  # coordinator / modeler / coder / writer
+    question: str  # 向用户展示的问题
+    preview: str  # 预览内容（Agent 的输出）
+    options: list[str]  # 可选动作
     status: str = "waiting"  # waiting / resolved / timeout
-    user_action: Optional[str] = None
-    user_input: Optional[str] = None
-    result: Optional[Dict[str, Any]] = None
+    user_action: str | None = None
+    user_input: str | None = None
+    result: dict[str, Any] | None = None
+    task_id: str = ""
 
 
 class HILManager:
     """HIL 管理器"""
 
     def __init__(self):
-        self._pending: Dict[str, HILCheckpoint] = {}
-        self._resolved: Dict[str, HILCheckpoint] = {}
-        self._callbacks: Dict[str, Callable] = {}
-        self._wait_events: Dict[str, asyncio.Event] = {}
+        self._pending: dict[str, HILCheckpoint] = {}
+        self._resolved: dict[str, HILCheckpoint] = {}
+        self._callbacks: dict[str, Callable] = {}
+        self._wait_events: dict[str, asyncio.Event] = {}
 
     def create_checkpoint(
         self,
@@ -48,8 +61,9 @@ class HILManager:
         agent: str,
         question: str,
         preview: str,
-        options: List[str] = None,
+        options: list[str] = None,
         timeout: int = 300,
+        task_id: str = "",
     ) -> str:
         """创建检查点，返回 checkpoint ID"""
         cp_id = str(uuid.uuid4())[:8]
@@ -59,12 +73,14 @@ class HILManager:
             agent=agent,
             question=question,
             preview=preview,
-            options=options or [
+            options=options
+            or [
                 DecisionAction.CONFIRM.value,
                 DecisionAction.REGENERATE.value,
                 DecisionAction.EDIT.value,
                 DecisionAction.SKIP.value,
             ],
+            task_id=task_id,
         )
         self._pending[cp_id] = checkpoint
         self._wait_events[cp_id] = asyncio.Event()
@@ -79,7 +95,7 @@ class HILManager:
 
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._pending[cp_id].status = "timeout"
             self._pending[cp_id].user_action = DecisionAction.CONFIRM.value
             logger.warning(f"HIL checkpoint {cp_id} timed out, auto-confirming")
@@ -106,7 +122,7 @@ class HILManager:
         logger.info(f"HIL checkpoint {cp_id} resolved: {action}")
         return True
 
-    def get_pending(self) -> List[Dict[str, Any]]:
+    def get_pending(self) -> list[dict[str, Any]]:
         """获取所有待决策的检查点"""
         return [
             {
@@ -114,14 +130,28 @@ class HILManager:
                 "phase": cp.phase,
                 "agent": cp.agent,
                 "question": cp.question,
-                "preview": cp.preview[:500],
+                "preview": cp.preview[:2000],
                 "options": cp.options,
                 "status": cp.status,
+                "task_id": cp.task_id,
             }
             for cp in self._pending.values()
         ]
 
-    def get_resolved(self) -> List[Dict[str, Any]]:
+    def cancel_pending(self, task_id: str | None = None) -> int:
+        """移除待决策检查点（任务暂停/取消/删除时调用），返回移除数量。"""
+        ids = [
+            cp_id
+            for cp_id, cp in self._pending.items()
+            if task_id is None or cp.task_id == task_id
+        ]
+        for cp_id in ids:
+            checkpoint = self._pending.pop(cp_id)
+            checkpoint.status = "cancelled"
+            self._wait_events.pop(cp_id, None)
+        return len(ids)
+
+    def get_resolved(self) -> list[dict[str, Any]]:
         """获取已决策的检查点"""
         return [
             {

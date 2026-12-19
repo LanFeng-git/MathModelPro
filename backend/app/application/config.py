@@ -2,11 +2,10 @@
 
 from typing import Any
 
-from app.config import get_config, AppConfig, AgentConfig, ConfigLoader, reload_config
+from app.config import AgentConfig, AppConfig, ConfigLoader, get_config, reload_config
 
 
 class ConfigService:
-
     def get(self) -> AppConfig:
         return get_config()
 
@@ -70,14 +69,17 @@ class ConfigService:
             },
         }
 
-    async def validate_key(self, api_key: str, base_url: str,
-                           model_id: str, api_type: str = "openai") -> tuple[bool, str]:
+    async def validate_key(
+        self, api_key: str, base_url: str, model_id: str, api_type: str = "openai"
+    ) -> tuple[bool, str]:
         """验证 API Key"""
         from app.infrastructure.llm import create_llm
 
         cfg = AgentConfig(
-            api_key=api_key, base_url=base_url,
-            model_id=model_id, api_type=api_type,
+            api_key=api_key,
+            base_url=base_url,
+            model_id=model_id,
+            api_type=api_type,
         )
         try:
             llm = create_llm(cfg)

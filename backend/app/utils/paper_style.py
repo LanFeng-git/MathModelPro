@@ -1,3 +1,4 @@
+# ruff: noqa: E501 — CSS 样式字符串较长
 """
 论文模板统一样式定义
 ====================
@@ -51,29 +52,29 @@ FONTS = {
 # ── 字号（pt）──────────────────────────────────────────────
 
 SIZES = {
-    "title": 17,      # 论文标题
-    "h1": 17,          # 一级标题
-    "h2": 14,          # 二级标题
-    "h3": 12,          # 三级标题
-    "body": 12,        # 正文
-    "code": 10,        # 代码块
-    "table": 10.5,     # 表格
-    "math": 11,        # 公式
+    "title": 17,  # 论文标题
+    "h1": 17,  # 一级标题
+    "h2": 14,  # 二级标题
+    "h3": 12,  # 三级标题
+    "body": 12,  # 正文
+    "code": 10,  # 代码块
+    "table": 10.5,  # 表格
+    "math": 11,  # 公式
 }
 
 # ── 段落格式 ──────────────────────────────────────────────
 
 PARAGRAPH = {
-    "first_line_indent": "2em",   # 首行缩进
-    "text_align": "justify",       # 两端对齐
-    "line_height": 1.8,            # 行高（相对字号）
-    "spacing_after": 0.35,         # 段后间距（em）
+    "first_line_indent": "2em",  # 首行缩进
+    "text_align": "justify",  # 两端对齐
+    "line_height": 1.8,  # 行高（相对字号）
+    "spacing_after": 0.35,  # 段后间距（em）
 }
 
 # ── 标题 ──────────────────────────────────────────────────
 
 HEADING = {
-    "h1_align": "center",          # 一级标题居中
+    "h1_align": "center",  # 一级标题居中
     "h1_bold": True,
     "h2_bold": True,
     "h3_bold": True,
@@ -82,8 +83,8 @@ HEADING = {
 # ── 三线表 ────────────────────────────────────────────────
 
 TABLE = {
-    "style": "three_line",         # 三线表（CUMCM 规范）
-    "padding": 0.45,               # 单元格内边距（em）
+    "style": "three_line",  # 三线表（CUMCM 规范）
+    "padding": 0.45,  # 单元格内边距（em）
     "header_bold": True,
 }
 
@@ -98,10 +99,11 @@ CODE = {
 # ── 数学公式 ──────────────────────────────────────────────
 
 MATH = {
-    "font_size_scale": 1.05,       # 相对正文的比例
+    "font_size_scale": 1.05,  # 相对正文的比例
 }
 
 # ── 公共 API ──────────────────────────────────────────────
+
 
 def get_style(template_id: str = "cumcm") -> dict:
     """获取指定模板的完整样式配置（供 docx_exporter 使用）"""
@@ -130,7 +132,7 @@ def get_template_list() -> list[dict]:
 def to_css(template_id: str = "cumcm") -> str:
     """生成 PDF 打印用的 CSS 样式字符串"""
     return f"""
-@page {{ size: {PAGE['size']}; margin: {PAGE['margin_top']} {PAGE['margin_right']} {PAGE['margin_bottom']} {PAGE['margin_left']}; }}
+@page {{ size: {PAGE["size"]}; margin: {PAGE["margin_top"]} {PAGE["margin_right"]} {PAGE["margin_bottom"]} {PAGE["margin_left"]}; }}
 body {{
   font-family: '{FONTS["body"]}', '{FONTS["body_cjk"]}', serif;
   font-size: {SIZES["body"]}pt; line-height: {PARAGRAPH["line_height"]};

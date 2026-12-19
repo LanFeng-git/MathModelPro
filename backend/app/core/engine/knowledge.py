@@ -1,29 +1,31 @@
+# ruff: noqa: E501 — 内置知识库示例代码/文本较长
 """建模知识库 — 模型选择决策树 + 常见方法库"""
 
-from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
 class ModelInfo:
     """模型信息"""
+
     id: str
     name: str
     name_en: str
     category: str
     description: str
-    applicable_scenarios: List[str]
-    pros: List[str]
-    cons: List[str]
+    applicable_scenarios: list[str]
+    pros: list[str]
+    cons: list[str]
     complexity: str  # 低/中/高
-    tools: List[str]  # Python/MATLAB 等
+    tools: list[str]  # Python/MATLAB 等
     example_code: str = ""
-    references: List[str] = field(default_factory=list)
+    references: list[str] = field(default_factory=list)
 
 
 # ── 模型数据库 ────────────────────────────────────────────
 
-MODELS: List[ModelInfo] = [
+MODELS: list[ModelInfo] = [
     ModelInfo(
         id="ahp",
         name="层次分析法",
@@ -36,7 +38,7 @@ MODELS: List[ModelInfo] = [
         complexity="低",
         tools=["Python", "MATLAB", "Excel"],
         example_code="import numpy as np\n\n# 判断矩阵\nA = np.array([[1, 3, 5], [1/3, 1, 3], [1/5, 1/3, 1]])\n# 求特征值和特征向量\neigenvalues, eigenvectors = np.linalg.eig(A)\nweights = eigenvectors[:, 0].real / eigenvectors[:, 0].real.sum()\nprint(f'权重: {weights}')",
-        references=["Saaty T L. The Analytic Hierarchy Process. McGraw-Hill, 1980."]
+        references=["Saaty T L. The Analytic Hierarchy Process. McGraw-Hill, 1980."],
     ),
     ModelInfo(
         id="topsis",
@@ -183,7 +185,7 @@ DECISION_TREE = {
             {"label": "优化/决策", "value": "optimization", "next": "opt_type"},
             {"label": "分类/聚类", "value": "classification", "next": "class_type"},
             {"label": "不确定", "value": "unknown", "next": "help"},
-        ]
+        ],
     },
     "eval_type": {
         "question": "评价问题的具体类型？",
@@ -191,8 +193,12 @@ DECISION_TREE = {
             {"label": "确定权重", "value": "weight", "models": ["ahp", "entropy_weight"]},
             {"label": "方案排序", "value": "ranking", "models": ["topsis", "ahp"]},
             {"label": "模糊评价", "value": "fuzzy", "models": ["fuzzy_evaluation"]},
-            {"label": "综合评价", "value": "comprehensive", "models": ["topsis", "ahp", "entropy_weight"]},
-        ]
+            {
+                "label": "综合评价",
+                "value": "comprehensive",
+                "models": ["topsis", "ahp", "entropy_weight"],
+            },
+        ],
     },
     "pred_type": {
         "question": "预测问题的数据特征？",
@@ -200,8 +206,12 @@ DECISION_TREE = {
             {"label": "数据量少（<10个）", "value": "few", "models": ["gray_prediction"]},
             {"label": "时间序列", "value": "timeseries", "models": ["arima"]},
             {"label": "因果关系", "value": "causal", "models": ["regression"]},
-            {"label": "非线性关系", "value": "nonlinear", "models": ["bp_neural_network", "regression"]},
-        ]
+            {
+                "label": "非线性关系",
+                "value": "nonlinear",
+                "models": ["bp_neural_network", "regression"],
+            },
+        ],
     },
     "opt_type": {
         "question": "优化问题的特征？",
@@ -210,14 +220,18 @@ DECISION_TREE = {
             {"label": "需要整数解", "value": "integer", "models": ["integer_programming"]},
             {"label": "复杂非线性", "value": "nonlinear", "models": ["genetic_algorithm"]},
             {"label": "不确定/随机", "value": "stochastic", "models": ["monte_carlo"]},
-        ]
+        ],
     },
     "class_type": {
         "question": "分类/聚类问题？",
         "options": [
-            {"label": "有标签数据", "value": "supervised", "models": ["bp_neural_network", "regression"]},
+            {
+                "label": "有标签数据",
+                "value": "supervised",
+                "models": ["bp_neural_network", "regression"],
+            },
             {"label": "无标签数据", "value": "unsupervised", "models": ["monte_carlo"]},
-        ]
+        ],
     },
     "help": {
         "question": "请描述你的问题，我来帮你推荐：",
@@ -227,8 +241,8 @@ DECISION_TREE = {
             "如果需要找最优方案 → 线性规划 / 遗传算法",
             "如果数据很少 → 灰色预测 GM(1,1)",
             "如果需要确定权重 → AHP / 熵权法",
-        ]
-    }
+        ],
+    },
 }
 
 
@@ -239,7 +253,7 @@ class KnowledgeBase:
         self.models = {m.id: m for m in MODELS}
         self.decision_tree = DECISION_TREE
 
-    def get_all_models(self) -> List[Dict[str, Any]]:
+    def get_all_models(self) -> list[dict[str, Any]]:
         """获取所有模型"""
         return [
             {
@@ -254,7 +268,7 @@ class KnowledgeBase:
             for m in MODELS
         ]
 
-    def get_model(self, model_id: str) -> Optional[Dict[str, Any]]:
+    def get_model(self, model_id: str) -> dict[str, Any] | None:
         """获取模型详情"""
         m = self.models.get(model_id)
         if not m:
@@ -274,7 +288,7 @@ class KnowledgeBase:
             "references": m.references,
         }
 
-    def get_models_by_category(self, category: str) -> List[Dict[str, Any]]:
+    def get_models_by_category(self, category: str) -> list[dict[str, Any]]:
         """按类别获取模型"""
         return [
             {
@@ -288,11 +302,11 @@ class KnowledgeBase:
             if m.category == category
         ]
 
-    def get_decision_tree(self) -> Dict[str, Any]:
+    def get_decision_tree(self) -> dict[str, Any]:
         """获取决策树"""
         return self.decision_tree
 
-    def recommend(self, problem_type: str = "", keywords: List[str] = None) -> List[Dict[str, Any]]:
+    def recommend(self, problem_type: str = "", keywords: list[str] = None) -> list[dict[str, Any]]:
         """根据问题类型和关键词推荐模型"""
         keywords = keywords or []
         scores = []

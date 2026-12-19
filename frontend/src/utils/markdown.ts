@@ -23,8 +23,12 @@ const rewriteImageUrls = (markdown: string, taskId: string): string => {
 		import.meta.env.VITE_API_BASE_URL || window.location.origin;
 	return markdown.replace(
 		/!\[(.*?)\]\(((?!http[s]?:\/\/).*?\.(?:png|jpg|jpeg|gif|bmp|webp|svg|pdf))\)/g,
-		(_: string, alt: string, src: string) =>
-			`![${alt}](${baseUrl}/api/v1/preview/${taskId}/figures/${src})`,
+		(_: string, alt: string, src: string) => {
+			// 去除可能的目录前缀（如 figures/、./figures/、./ 等），提取纯文件名
+			// 避免生成 /figures/figures/xxx.png 双重路径
+			const filename = src.replace(/^(?:\.\/)?(?:figures\/)?/, '');
+			return `![${alt}](${baseUrl}/api/v1/preview/${taskId}/figures/${filename})`;
+		},
 	);
 };
 

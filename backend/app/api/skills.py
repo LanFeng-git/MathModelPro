@@ -1,17 +1,21 @@
 """Skill 管理 API — 支持独立执行和管线编排"""
 
-import json
 import asyncio
+from typing import Any
+
 from fastapi import APIRouter, HTTPException
-from typing import List, Dict, Optional, Any
 from loguru import logger
+
+from app.core.engine.interpreter import LocalInterpreter
+from app.core.llm import LLMFactory
 from app.models.skill import (
-    Skill, SkillCreateRequest, SkillUpdateRequest,
-    SkillRunRequest, SkillRunResponse, ChartPipelineRequest
+    ChartPipelineRequest,
+    SkillCreateRequest,
+    SkillRunRequest,
+    SkillRunResponse,
+    SkillUpdateRequest,
 )
 from app.services.skill_manager import skill_manager
-from app.core.llm import LLMFactory
-from app.core.engine.interpreter import LocalInterpreter
 
 router = APIRouter()
 
@@ -62,6 +66,7 @@ async def delete_skill(skill_id: str):
 
 # ========== Agent Skill 配置 ==========
 
+
 @router.get("/agent-skills")
 async def get_agent_skills():
     """获取所有 Agent 的 Skill 配置"""
@@ -71,7 +76,7 @@ async def get_agent_skills():
         skill = skill_manager.get_skill(skill_id)
         result[agent_type] = {
             "skill_id": skill_id,
-            "skill_name": skill.name if skill else "Unknown"
+            "skill_name": skill.name if skill else "Unknown",
         }
     return result
 
@@ -82,10 +87,7 @@ async def get_agent_skill(agent_type: str):
     skill = skill_manager.get_agent_skill(agent_type)
     if not skill:
         raise HTTPException(status_code=404, detail="No skill configured")
-    return {
-        "agent_type": agent_type,
-        "skill": skill.dict()
-    }
+    return {"agent_type": agent_type, "skill": skill.dict()}
 
 
 @router.post("/agent-skills/{agent_type}")
@@ -103,17 +105,14 @@ async def get_agent_prompt(agent_type: str):
     skill = skill_manager.get_agent_skill(agent_type)
     if not skill:
         raise HTTPException(status_code=404, detail="No skill configured")
-    return {
-        "agent_type": agent_type,
-        "skill_id": skill.id,
-        "system_prompt": skill.system_prompt
-    }
+    return {"agent_type": agent_type, "skill_id": skill.id, "system_prompt": skill.system_prompt}
 
 
 # ========== 独立执行 Skill ==========
 
-def _build_user_prompt(skill_id: str, params: Dict[str, Any]) -> str:
-    """根据 Skill 类型构建用户提示词"""
+
+def _build_user_prompt(skill_id: str, params: dict[str, Any]) -> str:
+    """根据 Skill 类型构建用户提示词（支持 model/analysis 上下文注入）"""
     # 流程图 Skill 用特殊格式
     if skill_id.startswith("flow-"):
         diagram_type = params.get("diagram_type", "算法流程")
@@ -122,7 +121,7 @@ def _build_user_prompt(skill_id: str, params: Dict[str, Any]) -> str:
 
     # 数据图表 Skill
     chart_type_map = {
-        "chart-line": "折线图",
+        "chart-line": "折线图（收敛曲线/趋势图）",
         "chart-bar": "分组柱状图",
         "chart-scatter": "密度散点图",
         "chart-heatmap": "热力图",
@@ -133,9 +132,19 @@ def _build_user_prompt(skill_id: str, params: Dict[str, Any]) -> str:
         "chart-sankey": "桑基图",
         "chart-network": "网络拓扑图",
     }
-    chart_type = chart_type_map.get(skill_id, "图表")
+    chart_type = chart_type_map.get(skill_id, "学术级图表")
 
     parts = [f"请生成一个学术级的{chart_type}。"]
+    # 上下文注入（来自建模/分析/代码执行结果）
+    if params.get("model"):
+        parts.append(f"\n数学模型依据：{params['model'][:2000]}")
+    if params.get("analysis"):
+        parts.append(f"\n问题分析依据：{params['analysis'][:2000]}")
+    if params.get("exec_summary"):
+        parts.append(f"\n代码执行结果参考：{params['exec_summary'][:800]}")
+    if params.get("problem_text"):
+        parts.append(f"\n原始问题：{params['problem_text'][:1000]}")
+    # 图表具体参数
     if params.get("data"):
         parts.append(f"\n数据描述：{params['data']}")
     if params.get("title"):
@@ -144,14 +153,25 @@ def _build_user_prompt(skill_id: str, params: Dict[str, Any]) -> str:
         parts.append(f"\nX 轴标签：{params['x_label']}")
     if params.get("y_label"):
         parts.append(f"\nY 轴标签：{params['y_label']}")
+    # 其余未知参数透传
+    known_keys = {
+        "data",
+        "title",
+        "x_label",
+        "y_label",
+        "model",
+        "analysis",
+        "exec_summary",
+        "problem_text",
+    }
     for key, val in params.items():
-        if key not in ("data", "title", "x_label", "y_label"):
+        if key not in known_keys:
             parts.append(f"\n{key}：{val}")
 
     return "".join(parts)
 
 
-async def _execute_code_safe(code: str, language: str) -> Dict[str, Any]:
+async def _execute_code_safe(code: str, language: str) -> dict[str, Any]:
     """安全执行代码，带超时保护"""
     try:
         interpreter = LocalInterpreter(timeout=120)
@@ -189,6 +209,7 @@ async def run_skill(request: SkillRunRequest):
     # 3. 创建 LLM 实例
     try:
         from app.utils.llm_config import load_llm_config
+
         llm_cfg = load_llm_config(skill.agent_type)
         llm_config_dict = {
             "apiKey": llm_cfg.api_key,
@@ -199,7 +220,9 @@ async def run_skill(request: SkillRunRequest):
         llm = LLMFactory.create_from_config(llm_config_dict)
     except Exception as e:
         logger.error(f"LLM 创建失败: {e}")
-        raise HTTPException(status_code=500, detail=f"LLM 创建失败，请检查 API Key 配置是否正确: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"LLM 创建失败，请检查 API Key 配置是否正确: {str(e)}"
+        ) from e
 
     # 4. 调用 LLM 生成代码
     try:
@@ -211,12 +234,13 @@ async def run_skill(request: SkillRunRequest):
         code = resp.get("content", "")
     except Exception as e:
         logger.error(f"LLM 调用失败: {e}")
-        raise HTTPException(status_code=500, detail=f"LLM 调用失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"LLM 调用失败: {str(e)}") from e
 
     # 5. 提取代码块
     if request.skill_id.startswith("flow-"):
         # Mermaid 代码提取
         import re
+
         m = re.search(r"```mermaid\s*\n(.*?)```", code, re.DOTALL)
         mermaid_code = m.group(1).strip() if m else code
         return SkillRunResponse(
@@ -229,12 +253,24 @@ async def run_skill(request: SkillRunRequest):
     else:
         # Python 代码提取
         import re
+
         m = re.search(r"```python\s*\n(.*?)```", code, re.DOTALL)
         python_code = m.group(1).strip() if m else code
 
-        # 6. 可选执行
+        # 6. 可选执行（先注入中文字体，防止中文乱码）
         execution_result = None
         if request.execute:
+            # 注入中文字体设置（matplotlib 图表必需）
+            # 与 workflow._inject_chinese_font_setup 保持一致
+            if not request.skill_id.startswith("flow-") and (
+                "font.sans-serif" not in python_code or "SimHei" not in python_code
+            ):
+                python_code = (
+                    "import matplotlib\n"
+                    "matplotlib.rcParams['font.sans-serif'] = "
+                    "['SimHei', 'Microsoft YaHei', 'DejaVu Sans']\n"
+                    "matplotlib.rcParams['axes.unicode_minus'] = False\n" + python_code
+                )
             execution_result = await _execute_code_safe(python_code, request.language)
 
         return SkillRunResponse(
@@ -260,7 +296,7 @@ async def run_chart_pipeline(request: ChartPipelineRequest):
 
     if request.parallel:
         # 并行执行
-        async def _run_one(item: Dict[str, Any]):
+        async def _run_one(item: dict[str, Any]):
             try:
                 req = SkillRunRequest(
                     skill_id=item["skill_id"],
@@ -278,7 +314,7 @@ async def run_chart_pipeline(request: ChartPipelineRequest):
         for r in raw_results:
             if isinstance(r, Exception):
                 results.append({"error": str(r)})
-            elif hasattr(r, 'dict'):
+            elif hasattr(r, "dict"):
                 results.append(r.dict())
             elif isinstance(r, dict):
                 results.append(r)
@@ -295,7 +331,7 @@ async def run_chart_pipeline(request: ChartPipelineRequest):
                     language=request.language,
                 )
                 result = await run_skill(req)
-                results.append(result.dict() if hasattr(result, 'dict') else result)
+                results.append(result.dict() if hasattr(result, "dict") else result)
             except Exception as e:
                 results.append({"skill_id": item["skill_id"], "error": str(e)})
 

@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import service from '@/utils/request'
 import { useNotify } from '@/composables/useNotify'
+import { handleApiError } from '@/utils/apiErrorHandler'
 
 const router = useRouter()
 const notify = useNotify()
@@ -53,19 +54,19 @@ onMounted(async () => {
   await Promise.all([loadModels(), loadCompetitions(), loadDecisionTree(), loadPatterns(), loadMistakes(), loadGuidelines()])
 })
 
-const loadModels = async () => { try { const r = await service.get('/api/v1/knowledge/models'); models.value = r.data.models } catch {} }
-const loadModelDetail = async (id: string) => { try { const r = await service.get(`/api/v1/knowledge/models/${id}`); selectedModel.value = r.data } catch {} }
-const loadCompetitions = async () => { try { const r = await service.get('/api/v1/competitions'); competitions.value = r.data.competitions } catch {} }
-const loadCompDetail = async (id: string) => { try { const r = await service.get(`/api/v1/competitions/${id}`); selectedComp.value = r.data } catch {} }
-const loadDecisionTree = async () => { try { const r = await service.get('/api/v1/knowledge/decision-tree'); decisionTree.value = r.data; currentNode.value = r.data.root } catch {} }
-const loadPatterns = async () => { try { const r = await service.get('/api/v1/papers/patterns', { params: { competition: paperComp.value } }); paperPatterns.value = r.data.patterns } catch {} }
-const loadMistakes = async () => { try { const r = await service.get('/api/v1/papers/mistakes', { params: { competition: mistakesComp.value } }); mistakes.value = r.data.mistakes } catch {} }
-const loadGuidelines = async () => { try { const r = await service.get('/api/v1/papers/guidelines'); guidelines.value = r.data.guidelines } catch {} }
+const loadModels = async () => { try { const r = await service.get('/api/v1/knowledge/models'); models.value = r.data.models } catch (e) { handleApiError(e, '加载建模方法库') } }
+const loadModelDetail = async (id: string) => { try { const r = await service.get(`/api/v1/knowledge/models/${id}`); selectedModel.value = r.data } catch (e) { handleApiError(e, '加载模型详情') } }
+const loadCompetitions = async () => { try { const r = await service.get('/api/v1/competitions'); competitions.value = r.data.competitions } catch (e) { handleApiError(e, '加载竞赛日历') } }
+const loadCompDetail = async (id: string) => { try { const r = await service.get(`/api/v1/competitions/${id}`); selectedComp.value = r.data } catch (e) { handleApiError(e, '加载竞赛详情') } }
+const loadDecisionTree = async () => { try { const r = await service.get('/api/v1/knowledge/decision-tree'); decisionTree.value = r.data; currentNode.value = r.data.root } catch (e) { handleApiError(e, '加载决策树') } }
+const loadPatterns = async () => { try { const r = await service.get('/api/v1/papers/patterns', { params: { competition: paperComp.value } }); paperPatterns.value = r.data.patterns } catch (e) { handleApiError(e, '加载获奖论文模式') } }
+const loadMistakes = async () => { try { const r = await service.get('/api/v1/papers/mistakes', { params: { competition: mistakesComp.value } }); mistakes.value = r.data.mistakes } catch (e) { handleApiError(e, '加载易错点') } }
+const loadGuidelines = async () => { try { const r = await service.get('/api/v1/papers/guidelines'); guidelines.value = r.data.guidelines } catch (e) { handleApiError(e, '加载写作规范') } }
 
 const selectOption = async (option: any) => {
   treePath.value.push(option.label)
   if (option.models) {
-    try { const r = await service.post('/api/v1/knowledge/recommend', { keywords: option.models }); recommendations.value = r.data.recommendations; currentNode.value = null } catch {}
+    try { const r = await service.post('/api/v1/knowledge/recommend', { keywords: option.models }); recommendations.value = r.data.recommendations; currentNode.value = null } catch (e) { handleApiError(e, '模型推荐') }
   } else if (option.next && decisionTree.value[option.next]) { currentNode.value = decisionTree.value[option.next] }
 }
 const resetTree = () => { treePath.value = []; recommendations.value = []; currentNode.value = decisionTree.value?.root || null }
@@ -73,7 +74,7 @@ const resetTree = () => { treePath.value = []; recommendations.value = []; curre
 const doSearch = async () => {
   if (!searchInput.value.trim()) return
   searching.value = true
-  try { const r = await service.get('/api/v1/search', { params: { q: searchInput.value, max_results: 5 } }); searchResults.value = r.data } catch { notify.error('搜索失败') } finally { searching.value = false }
+  try { const r = await service.get('/api/v1/search', { params: { q: searchInput.value, max_results: 5 } }); searchResults.value = r.data } catch (e) { handleApiError(e, 'Web 搜索') } finally { searching.value = false }
 }
 const getMonthLabel = (m: number) => `${m}月`
 </script>

@@ -26,8 +26,17 @@ export async function checkApiConfig(): Promise<ApiConfigStatus> {
       }
     }
 
-    // 识别脱敏 Key（含 **** 表示后端返回的是脱敏版本，真实 Key 在 localStorage）
-    const isRealKey = (key: string) => !!(key && key.length > 0 && !key.includes('****'))
+    // 识别有效 Key：
+    //   - 脱敏 Key（如 sk-c****71b6）→ 后端已有真实 Key，应视为已配置
+    //   - 明文 Key（如 sk-abc123...）→ 直接有效
+    //   - 空字符串 → 未配置
+    const isRealKey = (key: string) => {
+      if (!key || key.length === 0) return false
+      // 脱敏 Key 格式：sk-前缀 + **** + 后缀（4+ 字符剩余），表明后端存储了真实 Key
+      if (key.includes('****')) return key.length > 8
+      // 明文 Key：长度足够即可
+      return key.length >= 8
+    }
 
     const agents = {
       coordinator: isRealKey(api.coordinator?.apiKey),

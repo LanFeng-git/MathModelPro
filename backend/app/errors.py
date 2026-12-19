@@ -27,6 +27,24 @@ class TaskInvalidStateError(AppError):
         )
 
 
+class TaskPrerequisiteError(AppError):
+    """重跑某阶段时缺少必要的前置阶段产物。"""
+
+    def __init__(self, task_id: str, message: str):
+        super().__init__(message, "TASK_PREREQUISITE", {"task_id": task_id})
+
+
+class TaskVersionNotFoundError(AppError):
+    """指定的任务历史版本不存在。"""
+
+    def __init__(self, task_id: str, version_id: str):
+        super().__init__(
+            f"任务 {task_id} 不存在版本 {version_id}",
+            "TASK_VERSION_NOT_FOUND",
+            {"task_id": task_id, "version_id": version_id},
+        )
+
+
 class AgentExecutionError(AppError):
     def __init__(self, agent: str, reason: str):
         super().__init__(f"Agent 执行失败 [{agent}]: {reason}", "AGENT_ERROR", {"agent": agent})

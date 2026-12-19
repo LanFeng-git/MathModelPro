@@ -1,15 +1,17 @@
 """进度 API"""
 
-import json
 import asyncio
+import contextlib
+import json
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from typing import Dict, List, Set
+
 from app.services.redis_manager import redis_manager
 
 router = APIRouter()
 
 # WebSocket 连接管理
-connections: Dict[str, List[WebSocket]] = {}
+connections: dict[str, list[WebSocket]] = {}
 _conn_lock = asyncio.Lock()
 
 
@@ -17,7 +19,7 @@ async def _safe_send_and_prune(task_id: str, message: str):
     """发送消息给所有连接，并清理已断开的连接"""
     if task_id not in connections:
         return
-    dead: List[WebSocket] = []
+    dead: list[WebSocket] = []
     for ws in connections[task_id]:
         try:
             await ws.send_text(message)
@@ -58,13 +60,14 @@ async def websocket_progress(websocket: WebSocket, task_id: str):
     except WebSocketDisconnect:
         pass
     finally:
-        # 确保断开时清理
+        # 取消 Redis 订阅，防止回调泄漏
+        redis_manager.unsubscribe(f"task:{task_id}:messages", message_handler)
+        redis_manager.unsubscribe(f"task:{task_id}:progress", message_handler)
+        # 确保断开时清理 WebSocket 连接
         async with _conn_lock:
             if task_id in connections:
-                try:
+                with contextlib.suppress(ValueError):
                     connections[task_id].remove(websocket)
-                except ValueError:
-                    pass  # 可能已被 _safe_send_and_prune 清理
                 if not connections[task_id]:
                     del connections[task_id]
 
@@ -78,7 +81,8 @@ async def broadcast_message(task_id: str, message: dict):
 @router.get("/progress/{task_id}")
 async def get_progress(task_id: str):
     """获取任务进度（从 SQLite 读取真实进度）"""
-    from app.models.database import TaskDB, SessionLocal
+    from app.models.database import SessionLocal, TaskDB
+
     db = SessionLocal()
     try:
         task = db.query(TaskDB).filter(TaskDB.id == task_id).first()
@@ -95,7 +99,7 @@ async def get_progress(task_id: str):
                 "modeling": prog.get("modeling", 0),
                 "coding": prog.get("coding", 0),
                 "paper": prog.get("paper", 0),
-            }
+            },
         }
     finally:
         db.close()

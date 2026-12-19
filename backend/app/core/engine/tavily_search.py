@@ -8,29 +8,32 @@ Tavily 是为 AI Agent 优化的搜索 API，支持：
 """
 
 import os
-import httpx
-from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
 from loguru import logger
 
 
 @dataclass
 class SearchResult:
     """搜索"""
+
     title: str
     url: str
     content: str
     score: float = 0.0
-    raw_content: Optional[str] = None
+    raw_content: str | None = None
 
 
 @dataclass
 class SearchResponse:
     """搜索响应"""
+
     query: str
-    results: List[SearchResult] = field(default_factory=list)
-    answer: Optional[str] = None
-    images: List[str] = field(default_factory=list)
+    results: list[SearchResult] = field(default_factory=list)
+    answer: str | None = None
+    images: list[str] = field(default_factory=list)
     response_time: float = 0.0
 
 
@@ -51,8 +54,8 @@ class TavilySearchEngine:
         include_answer: bool = True,
         include_raw_content: bool = False,
         include_images: bool = False,
-        include_domains: List[str] = None,
-        exclude_domains: List[str] = None,
+        include_domains: list[str] = None,
+        exclude_domains: list[str] = None,
         days: int = None,
     ) -> SearchResponse:
         """执行搜索
@@ -123,14 +126,20 @@ class TavilySearchEngine:
         self,
         topic: str,
         max_results: int = 5,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """学术搜索"""
         response = await self.search(
             query=f"{topic} mathematical modeling research paper",
             search_depth="advanced",
             max_results=max_results,
             include_answer=False,
-            include_domains=["arxiv.org", "scholar.google.com", "researchgate.net", "springer.com", "ieee.org"],
+            include_domains=[
+                "arxiv.org",
+                "scholar.google.com",
+                "researchgate.net",
+                "springer.com",
+                "ieee.org",
+            ],
         )
 
         return [
@@ -147,15 +156,20 @@ class TavilySearchEngine:
         self,
         query: str,
         max_results: int = 5,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """数据搜索（优先 gov/edu/org 域名）"""
         response = await self.search(
             query=query,
             search_depth="advanced",
             max_results=max_results,
             include_domains=[
-                "data.gov", "stats.gov", "worldbank.org", "un.org",
-                "who.int", "ourworldindata.org", "kaggle.com",
+                "data.gov",
+                "stats.gov",
+                "worldbank.org",
+                "un.org",
+                "who.int",
+                "ourworldindata.org",
+                "kaggle.com",
             ],
         )
 

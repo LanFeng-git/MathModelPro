@@ -26,7 +26,8 @@ const highlightedCode = computed(() => {
   if (!code.value) return ''
   try {
     return hljs.highlight(code.value, { language: 'python' }).value
-  } catch {
+  } catch (e) {
+    console.warn('代码高亮失败:', e)
     return code.value
   }
 })

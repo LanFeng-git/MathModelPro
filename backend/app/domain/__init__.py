@@ -2,22 +2,23 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
-from typing import Any, Optional
-
+from enum import StrEnum
+from typing import Any
 
 # ── 任务 ──────────────────────────────────────────────
 
-class TaskStatus(str, Enum):
+
+class TaskStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
+    WAITING = "waiting"
     PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
 
-class AgentName(str, Enum):
+class AgentName(StrEnum):
     COORDINATOR = "coordinator"
     MODELER = "modeler"
     CODER = "coder"
@@ -34,9 +35,7 @@ class PhaseProgress:
     @property
     def overall(self) -> float:
         weights = {"analysis": 0.15, "modeling": 0.25, "coding": 0.35, "paper": 0.25}
-        return sum(
-            getattr(self, k) * w for k, w in weights.items()
-        )
+        return sum(getattr(self, k) * w for k, w in weights.items())
 
 
 @dataclass
@@ -49,21 +48,33 @@ class Task:
     template_id: str = "cumcm"
     status: TaskStatus = TaskStatus.PENDING
     progress: PhaseProgress = field(default_factory=PhaseProgress)
-    agent_status: dict[str, str] = field(default_factory=lambda: {
-        "coordinator": "idle", "modeler": "idle",
-        "coder": "idle", "writer": "idle",
-    })
+    agent_status: dict[str, str] = field(
+        default_factory=lambda: {
+            "coordinator": "idle",
+            "modeler": "idle",
+            "coder": "idle",
+            "writer": "idle",
+        }
+    )
     notes: str = ""
-    paper_content: Optional[str] = None
-    code: Optional[str] = None
+    paper_content: str | None = None
+    code: str | None = None
     figures: list[str] = field(default_factory=list)
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
+    token_usage: dict[str, int] = field(default_factory=dict)
+    literature: list[dict[str, Any]] = field(default_factory=list)
+    quality_report: dict[str, Any] = field(default_factory=dict)
+    checkpoint: dict[str, Any] = field(default_factory=dict)
+    hil_enabled: bool = False
+    hil_stages: list[str] = field(default_factory=list)
+    versions: list[dict[str, Any]] = field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
 
 
 # ── 消息 ──────────────────────────────────────────────
+
 
 @dataclass
 class Message:
@@ -80,11 +91,14 @@ class LLMResponse:
 
 # ── 事件 ──────────────────────────────────────────────
 
-class EventType(str, Enum):
+
+class EventType(StrEnum):
     PROGRESS = "progress"
     LOG = "log"
     STATUS_CHANGE = "status_change"
     ERROR = "error"
+    CHECKPOINT = "checkpoint"
+    LITERATURE = "literature"
 
 
 @dataclass

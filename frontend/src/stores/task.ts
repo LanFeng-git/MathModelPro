@@ -21,10 +21,16 @@ export const useTaskChatStore = defineStore("taskChat", () => {
 	/** 按任务ID分组的消息记录 */
 	const messagesByTask = ref<Record<string, Message[]>>({});
 
-	/** 当前活跃的任务ID（优先从 localStorage 恢复上次任务） */
+	/** 当前活跃的任务ID（从 localStorage 恢复，但需验证长度防无效 ID） */
 	const currentTaskId = ref<string | null>(
 		typeof window !== "undefined"
-			? window.localStorage.getItem("currentTaskId")
+			? (() => {
+				const saved = window.localStorage.getItem("currentTaskId")
+				// 有效 ID 至少 10 位（uuid hex 截断后 12 位）
+				if (saved && saved.length >= 10) return saved
+				window.localStorage.removeItem("currentTaskId")
+				return null
+			})()
 			: null,
 	);
 

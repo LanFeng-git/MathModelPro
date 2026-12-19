@@ -1,26 +1,30 @@
+# ruff: noqa: E501 — 内置知识库说明文本较长
 """RAG 知识库 — ChromaDB 向量检索 + Rerank 重排序
 
 从本地知识库检索建模方法、代码模板、论文写作参考。
 """
 
-import os
 import json
-from typing import Dict, Any, Optional, List, Tuple
+import os
 from dataclasses import dataclass, field
+from typing import Any
+
 from loguru import logger
+
 from app._paths import data_dir
 
 
 @dataclass
 class KnowledgeDocument:
     """知识文档"""
+
     id: str
     title: str
     content: str
     category: str  # modeling / code / paper / general
     source: str = ""
-    tags: List[str] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    tags: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class RAGEngine:
@@ -32,10 +36,8 @@ class RAGEngine:
     """
 
     def __init__(self, persist_dir: str = None):
-        self.persist_dir = persist_dir or os.path.join(
-            data_dir("chromadb")
-        )
-        self._documents: Dict[str, KnowledgeDocument] = {}
+        self.persist_dir = persist_dir or os.path.join(data_dir("chromadb"))
+        self._documents: dict[str, KnowledgeDocument] = {}
         self._chroma_client = None
         self._collection = None
         self._use_chromadb = False
@@ -58,8 +60,7 @@ class RAGEngine:
                 settings=Settings(anonymized_telemetry=False),
             )
             self._collection = self._chroma_client.get_or_create_collection(
-                name="mathmodel_knowledge",
-                metadata={"hnsw:space": "cosine"}
+                name="mathmodel_knowledge", metadata={"hnsw:space": "cosine"}
             )
             self._use_chromadb = True
             logger.info(f"ChromaDB 初始化成功: {self.persist_dir}")
@@ -85,7 +86,7 @@ class RAGEngine:
             if filename.endswith(".json"):
                 filepath = os.path.join(knowledge_dir, filename)
                 try:
-                    with open(filepath, "r", encoding="utf-8") as f:
+                    with open(filepath, encoding="utf-8") as f:
                         data = json.load(f)
                     if isinstance(data, list):
                         for doc in data:
@@ -109,7 +110,7 @@ class RAGEngine:
 Python 实现：scipy.optimize.linprog, pulp。
 关键步骤：1) 确定决策变量 2) 建立目标函数 3) 列出约束条件 4) 求解并分析。""",
                 "category": "modeling",
-                "tags": ["optimization", "linear", "资源分配", "生产计划"]
+                "tags": ["optimization", "linear", "资源分配", "生产计划"],
             },
             {
                 "id": "model_nonlinear_programming",
@@ -120,7 +121,7 @@ Python 实现：scipy.optimize.linprog, pulp。
 Python 实现：scipy.optimize.minimize, scipy.optimize.differential_evolution。
 注意事项：可能存在多个局部最优解，需要全局搜索方法。""",
                 "category": "modeling",
-                "tags": ["optimization", "nonlinear", "工程优化", "参数估计"]
+                "tags": ["optimization", "nonlinear", "工程优化", "参数估计"],
             },
             {
                 "id": "model_ahp",
@@ -131,7 +132,7 @@ Python 实现：scipy.optimize.minimize, scipy.optimize.differential_evolution�
 注意：判断矩阵需要一致性检验，CR < 0.1 可接受。
 Python：numpy 实现，或使用 pyDecision 库。""",
                 "category": "modeling",
-                "tags": ["评价", "决策", "多准则", "权重"]
+                "tags": ["评价", "决策", "多准则", "权重"],
             },
             {
                 "id": "model_topsis",
@@ -142,7 +143,7 @@ Python：numpy 实现，或使用 pyDecision 库。""",
 优点：对数据分布无要求，计算简单直观。
 注意：指标需要同趋势化处理（正向化/负向化）。""",
                 "category": "modeling",
-                "tags": ["评价", "排序", "多指标", "综合评价"]
+                "tags": ["评价", "排序", "多指标", "综合评价"],
             },
             {
                 "id": "model_arima",
@@ -154,7 +155,7 @@ Python：numpy 实现，或使用 pyDecision 库。""",
 Python：statsmodels.tsa.arima.model.ARIMA, pmdarima.auto_arima。
 扩展：SARIMA (季节性), ARIMAX (外生变量)。""",
                 "category": "modeling",
-                "tags": ["预测", "时间序列", "经济", "统计"]
+                "tags": ["预测", "时间序列", "经济", "统计"],
             },
             {
                 "id": "model_ga",
@@ -166,7 +167,7 @@ Python：statsmodels.tsa.arima.model.ARIMA, pmdarima.auto_arima。
 Python：geneticalgorithm, DEAP, scipy.optimize.differential_evolution。
 优点：全局搜索能力强，不要求目标函数可微。缺点：计算量大，收敛速度慢。""",
                 "category": "modeling",
-                "tags": ["优化", "进化算法", "全局搜索", "启发式"]
+                "tags": ["优化", "进化算法", "全局搜索", "启发式"],
             },
             {
                 "id": "code_template_py_optimization",
@@ -199,7 +200,7 @@ fig, ax = plt.subplots(figsize=(8, 6))
 plt.savefig('result.png', dpi=150)
 ```""",
                 "category": "code",
-                "tags": ["python", "optimization", "模板", "scipy"]
+                "tags": ["python", "optimization", "模板", "scipy"],
             },
             {
                 "id": "code_template_py_prediction",
@@ -237,7 +238,7 @@ plt.xlabel('真实值'); plt.ylabel('预测值')
 plt.savefig('prediction_result.png', dpi=150)
 ```""",
                 "category": "code",
-                "tags": ["python", "prediction", "模板", "sklearn"]
+                "tags": ["python", "prediction", "模板", "sklearn"],
             },
             {
                 "id": "paper_structure",
@@ -254,7 +255,7 @@ plt.savefig('prediction_result.png', dpi=150)
 9. **参考文献** (References)：格式规范，引用近年文献。
 10. **附录** (Appendix)：代码清单、详细数据等。""",
                 "category": "paper",
-                "tags": ["论文", "结构", "写作规范"]
+                "tags": ["论文", "结构", "写作规范"],
             },
             {
                 "id": "paper_common_mistakes",
@@ -271,7 +272,7 @@ plt.savefig('prediction_result.png', dpi=150)
 9. **结论与摘要不一致**：结论中的数据需与摘要呼应。
 10. **没有讨论模型局限性**：所有模型都有局限，需要指出。""",
                 "category": "paper",
-                "tags": ["论文", "错误", "检查", "writing"]
+                "tags": ["论文", "错误", "检查", "writing"],
             },
         ]
 
@@ -290,12 +291,14 @@ plt.savefig('prediction_result.png', dpi=150)
                 self._collection.add(
                     ids=[doc.id],
                     documents=[doc.content],
-                    metadatas=[{
-                        "title": doc.title,
-                        "category": doc.category,
-                        "tags": ",".join(doc.tags),
-                        "source": doc.source,
-                    }],
+                    metadatas=[
+                        {
+                            "title": doc.title,
+                            "category": doc.category,
+                            "tags": ",".join(doc.tags),
+                            "source": doc.source,
+                        }
+                    ],
                 )
             except Exception as e:
                 logger.warning(f"ChromaDB 添加文档失败: {e}")
@@ -306,7 +309,7 @@ plt.savefig('prediction_result.png', dpi=150)
         category: str = None,
         top_k: int = 5,
         use_rerank: bool = True,
-    ) -> List[Tuple[KnowledgeDocument, float]]:
+    ) -> list[tuple[KnowledgeDocument, float]]:
         """检索相关文档
 
         Args:
@@ -330,7 +333,7 @@ plt.savefig('prediction_result.png', dpi=150)
 
     async def _search_chromadb(
         self, query: str, category: str = None, top_k: int = 10
-    ) -> List[Tuple[KnowledgeDocument, float]]:
+    ) -> list[tuple[KnowledgeDocument, float]]:
         """ChromaDB 检索"""
         try:
             where_filter = None
@@ -358,21 +361,21 @@ plt.savefig('prediction_result.png', dpi=150)
 
     async def _search_tfidf(
         self, query: str, category: str = None, top_k: int = 10
-    ) -> List[Tuple[KnowledgeDocument, float]]:
+    ) -> list[tuple[KnowledgeDocument, float]]:
         """基于 TF-IDF 的内存检索（无需外部依赖）"""
         import re
         from collections import Counter
         from math import log
 
         # 分词（简单的中英文混合分词）
-        def tokenize(text: str) -> List[str]:
+        def tokenize(text: str) -> list[str]:
             # 英文分词
-            tokens = re.findall(r'[a-zA-Z]+', text.lower())
+            tokens = re.findall(r"[a-zA-Z]+", text.lower())
             # 中文按字符和双字符组合
-            chinese = re.findall(r'[一-鿿]+', text)
+            chinese = re.findall(r"[一-鿿]+", text)
             for chunk in chinese:
                 tokens.extend(list(chunk))  # 单字
-                tokens.extend([chunk[i:i+2] for i in range(len(chunk)-1)])  # 双字
+                tokens.extend([chunk[i : i + 2] for i in range(len(chunk) - 1)])  # 双字
             return tokens
 
         query_tokens = tokenize(query)
@@ -401,8 +404,9 @@ plt.savefig('prediction_result.png', dpi=150)
 
         # 计算 TF-IDF 相似度
         query_tf = Counter(query_tokens)
-        query_vec = {t: (query_tf[t] / len(query_tokens)) * idf.get(t, 0)
-                     for t in set(query_tokens)}
+        query_vec = {
+            t: (query_tf[t] / len(query_tokens)) * idf.get(t, 0) for t in set(query_tokens)
+        }
 
         results = []
         for doc_id, doc_tokens in doc_token_sets.items():
@@ -410,14 +414,13 @@ plt.savefig('prediction_result.png', dpi=150)
             doc_vec = {t: 1.0 * idf.get(t, 0) for t in doc_tokens}
 
             # 余弦相似度
-            dot = sum(query_vec.get(t, 0) * doc_vec.get(t, 0) for t in set(query_vec) | set(doc_vec))
+            dot = sum(
+                query_vec.get(t, 0) * doc_vec.get(t, 0) for t in set(query_vec) | set(doc_vec)
+            )
             q_norm = sum(v**2 for v in query_vec.values()) ** 0.5
             d_norm = sum(v**2 for v in doc_vec.values()) ** 0.5
 
-            if q_norm > 0 and d_norm > 0:
-                score = dot / (q_norm * d_norm)
-            else:
-                score = 0.0
+            score = dot / (q_norm * d_norm) if q_norm > 0 and d_norm > 0 else 0.0
 
             if score > 0.01:  # 过滤极低相关度
                 results.append((doc, score))
@@ -427,9 +430,9 @@ plt.savefig('prediction_result.png', dpi=150)
     async def _rerank(
         self,
         query: str,
-        candidates: List[Tuple[KnowledgeDocument, float]],
+        candidates: list[tuple[KnowledgeDocument, float]],
         top_k: int = 5,
-    ) -> List[Tuple[KnowledgeDocument, float]]:
+    ) -> list[tuple[KnowledgeDocument, float]]:
         """重排序
 
         使用多因子排序：
@@ -440,7 +443,7 @@ plt.savefig('prediction_result.png', dpi=150)
         import re
 
         query_lower = query.lower()
-        query_keywords = set(re.findall(r'[一-鿿]+|[a-zA-Z]+', query_lower))
+        query_keywords = set(re.findall(r"[一-鿿]+|[a-zA-Z]+", query_lower))
 
         reranked = []
         for doc, base_score in candidates:
@@ -464,7 +467,7 @@ plt.savefig('prediction_result.png', dpi=150)
 
         return sorted(reranked, key=lambda x: x[1], reverse=True)[:top_k]
 
-    async def search_for_modeling(self, problem_text: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    async def search_for_modeling(self, problem_text: str, top_k: int = 5) -> list[dict[str, Any]]:
         """为数学建模任务检索相关知识"""
         docs = await self.search(problem_text, category="modeling", top_k=top_k)
         return [
@@ -477,7 +480,9 @@ plt.savefig('prediction_result.png', dpi=150)
             for doc, score in docs
         ]
 
-    async def search_for_coding(self, task_description: str, top_k: int = 3) -> List[Dict[str, Any]]:
+    async def search_for_coding(
+        self, task_description: str, top_k: int = 3
+    ) -> list[dict[str, Any]]:
         """检索代码模板"""
         docs = await self.search(task_description, category="code", top_k=top_k)
         return [
@@ -489,7 +494,7 @@ plt.savefig('prediction_result.png', dpi=150)
             for doc, score in docs
         ]
 
-    async def search_for_paper(self, topic: str, top_k: int = 3) -> List[Dict[str, Any]]:
+    async def search_for_paper(self, topic: str, top_k: int = 3) -> list[dict[str, Any]]:
         """检索论文写作参考"""
         docs = await self.search(topic, category="paper", top_k=top_k)
         return [
@@ -501,7 +506,7 @@ plt.savefig('prediction_result.png', dpi=150)
             for doc, score in docs
         ]
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """获取知识库统计"""
         categories = {}
         for doc in self._documents.values():

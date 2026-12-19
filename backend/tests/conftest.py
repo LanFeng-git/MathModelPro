@@ -1,14 +1,16 @@
 """pytest 共享 fixtures"""
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 import pytest_asyncio
-from unittest.mock import AsyncMock, MagicMock
+
 from app.config import AgentConfig
-from app.infrastructure.llm import LLMAdapter
+from app.domain.agent.coder import CoderAgent
 from app.domain.agent.coordinator import CoordinatorAgent
 from app.domain.agent.modeler import ModelerAgent
-from app.domain.agent.coder import CoderAgent
 from app.domain.agent.writer import WriterAgent
+from app.infrastructure.llm import LLMAdapter
 
 
 @pytest.fixture
@@ -47,4 +49,3 @@ async def coder(mock_llm):
 @pytest_asyncio.fixture
 async def writer(mock_llm):
     return WriterAgent(mock_llm)
-

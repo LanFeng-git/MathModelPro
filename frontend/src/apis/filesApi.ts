@@ -10,7 +10,7 @@ export function getFiles(task_id: string) {
 			filename: string;
 			file_type: string;
 		}[];
-	}>("/api/v1/files", {
+	}>("/api/v2/files", {
 		params: { task_id },
 	});
 }
@@ -21,7 +21,7 @@ export function getFiles(task_id: string) {
  * @param filename 文件名
  */
 export async function getFileDownloadUrl(task_id: string, filename: string) {
-	return await request.get<{ download_url: string }>("/api/v1/download_url", {
+	return await request.get<{ download_url: string }>("/api/v2/download_url", {
 		params: {
 			task_id,
 			filename,
@@ -34,7 +34,7 @@ export async function getFileDownloadUrl(task_id: string, filename: string) {
  * @param task_id 任务ID
  */
 export async function getAllFilesDownloadUrl(task_id: string) {
-	return await request.get<{ download_url: string }>("/api/v1/download_all_url", {
+	return await request.get<{ download_url: string }>("/api/v2/download_all_url", {
 		params: {
 			task_id,
 		},

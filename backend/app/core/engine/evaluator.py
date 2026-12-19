@@ -5,29 +5,30 @@
 """
 
 import re
-import json
-import asyncio
-from typing import Dict, Any, Optional, List, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
+from typing import Any
+
 from loguru import logger
 
 from app.domain.agent.base import extract_json
 
 
-class EvalMode(str, Enum):
+class EvalMode(StrEnum):
     SHADOW = "shadow"  # 并行评估，记录结果但不阻塞
-    FULL = "full"      # 阻塞模式，不通过则重试
+    FULL = "full"  # 阻塞模式，不通过则重试
 
 
 @dataclass
 class EvalResult:
     """评估结果"""
-    phase: str           # analysis / modeling / coding / paper
-    score: float         # 0-100 分
-    passed: bool         # 是否通过
-    issues: List[Dict[str, str]] = field(default_factory=list)
-    suggestions: List[str] = field(default_factory=list)
+
+    phase: str  # analysis / modeling / coding / paper
+    score: float  # 0-100 分
+    passed: bool  # 是否通过
+    issues: list[dict[str, str]] = field(default_factory=list)
+    suggestions: list[str] = field(default_factory=list)
     summary: str = ""
 
 
@@ -85,32 +86,38 @@ class PhaseEvaluator:
         # 1. 完整性检查
         for name, pattern in self.REQUIRED_ELEMENTS["analysis"]:
             if not re.search(pattern, content, re.IGNORECASE):
-                issues.append({
-                    "severity": "warning",
-                    "category": "完整性",
-                    "message": f"缺少{name}分析",
-                    "suggestion": f"请补充{name}相关内容",
-                })
+                issues.append(
+                    {
+                        "severity": "warning",
+                        "category": "完整性",
+                        "message": f"缺少{name}分析",
+                        "suggestion": f"请补充{name}相关内容",
+                    }
+                )
                 score -= 10
 
         # 2. 长度检查
         if len(content) < 100:
-            issues.append({
-                "severity": "error",
-                "category": "内容不足",
-                "message": "分析内容过短",
-                "suggestion": "请提供更详细的分析，至少包含问题类型、关键信息和服务思路",
-            })
+            issues.append(
+                {
+                    "severity": "error",
+                    "category": "内容不足",
+                    "message": "分析内容过短",
+                    "suggestion": "请提供更详细的分析，至少包含问题类型、关键信息和服务思路",
+                }
+            )
             score -= 20
 
         # 3. 结构化检查
         if not re.search(r"#+", content):
-            issues.append({
-                "severity": "warning",
-                "category": "格式",
-                "message": "缺少 Markdown 标题",
-                "suggestion": "使用 ## 标题结构化分析结果",
-            })
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "格式",
+                    "message": "缺少 Markdown 标题",
+                    "suggestion": "使用 ## 标题结构化分析结果",
+                }
+            )
             score -= 5
 
         passed = score >= self.PHASE_PASS_THRESHOLD["analysis"]
@@ -132,23 +139,27 @@ class PhaseEvaluator:
         # 1. 完整性检查
         for name, pattern in self.REQUIRED_ELEMENTS["modeling"]:
             if not re.search(pattern, content, re.IGNORECASE):
-                issues.append({
-                    "severity": "error" if name in ["目标函数", "约束条件"] else "warning",
-                    "category": "完整性",
-                    "message": f"缺少{name}",
-                    "suggestion": f"请明确给出{name}",
-                })
+                issues.append(
+                    {
+                        "severity": "error" if name in ["目标函数", "约束条件"] else "warning",
+                        "category": "完整性",
+                        "message": f"缺少{name}",
+                        "suggestion": f"请明确给出{name}",
+                    }
+                )
                 score -= 12 if name in ["目标函数", "约束条件"] else 8
 
         # 2. LaTeX 公式检查
-        latex_count = len(re.findall(r'\$\$[^$]+\$\$|\$[^$]+\$', content))
+        latex_count = len(re.findall(r"\$\$[^$]+\$\$|\$[^$]+\$", content))
         if latex_count == 0:
-            issues.append({
-                "severity": "warning",
-                "category": "格式",
-                "message": "未使用 LaTeX 公式",
-                "suggestion": "请使用 $...$ 或 $$...$$ 编写数学公式",
-            })
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "格式",
+                    "message": "未使用 LaTeX 公式",
+                    "suggestion": "请使用 $...$ 或 $$...$$ 编写数学公式",
+                }
+            )
             score -= 10
 
         # 3. 模型假设检查
@@ -165,7 +176,7 @@ class PhaseEvaluator:
             summary=f"模型评估: {score}/100 {'通过' if passed else '不通过'}",
         )
 
-    def evaluate_coding(self, content: str, exec_result: Optional[Any] = None) -> EvalResult:
+    def evaluate_coding(self, content: str, exec_result: Any | None = None) -> EvalResult:
         """评估代码质量"""
         issues = []
         suggestions = []
@@ -173,58 +184,68 @@ class PhaseEvaluator:
 
         # 1. 代码块检查
         if not re.search(r"```(?:python|py|matlab)", content, re.IGNORECASE):
-            issues.append({
-                "severity": "error",
-                "category": "格式",
-                "message": "缺少代码块",
-                "suggestion": "请将代码放在 ```python ... ``` 代码块中",
-            })
+            issues.append(
+                {
+                    "severity": "error",
+                    "category": "格式",
+                    "message": "缺少代码块",
+                    "suggestion": "请将代码放在 ```python ... ``` 代码块中",
+                }
+            )
             score -= 20
 
         # 2. 导入语句检查
         if not re.search(r"(?:import|from)\s+\w+", content):
-            issues.append({
-                "severity": "error",
-                "category": "完整性",
-                "message": "缺少必要的 import 语句",
-                "suggestion": "请添加必要的库导入语句",
-            })
+            issues.append(
+                {
+                    "severity": "error",
+                    "category": "完整性",
+                    "message": "缺少必要的 import 语句",
+                    "suggestion": "请添加必要的库导入语句",
+                }
+            )
             score -= 15
 
         # 3. 注释检查
-        comment_lines = len(re.findall(r'^\s*#', content, re.MULTILINE))
-        total_lines = max(1, len(content.split('\n')))
+        comment_lines = len(re.findall(r"^\s*#", content, re.MULTILINE))
+        total_lines = max(1, len(content.split("\n")))
         if comment_lines / total_lines < 0.05:
-            issues.append({
-                "severity": "warning",
-                "category": "可读性",
-                "message": "代码注释过少",
-                "suggestion": "请添加中文注释说明关键步骤",
-            })
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "可读性",
+                    "message": "代码注释过少",
+                    "suggestion": "请添加中文注释说明关键步骤",
+                }
+            )
             score -= 5
 
         # 4. 输出/可视化检查
         if not re.search(r"(?:print|plt\.|figure|savefig|fprintf)", content):
-            issues.append({
-                "severity": "warning",
-                "category": "功能性",
-                "message": "缺少结果输出或可视化",
-                "suggestion": "请使用 print 输出结果或 matplotlib 绘制图表",
-            })
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "功能性",
+                    "message": "缺少结果输出或可视化",
+                    "suggestion": "请使用 print 输出结果或 matplotlib 绘制图表",
+                }
+            )
             score -= 10
 
         # 5. 执行结果检查
         if exec_result is not None:
-            if hasattr(exec_result, 'success') and exec_result.success:
+            if hasattr(exec_result, "success") and exec_result.success:
                 score += 10
             else:
-                error_msg = getattr(exec_result, 'error', '') if exec_result else ''
-                issues.append({
-                    "severity": "error",
-                    "category": "执行错误",
-                    "message": f"代码执行失败: {str(error_msg)[:200]}",
-                    "suggestion": "请修复代码错误后重试",
-                })
+                error_msg = getattr(exec_result, "error", "") if exec_result else ""
+                issues.append(
+                    {
+                        "severity": "error",
+                        "category": "执行错误",
+                        "message": f"代码执行失败: {str(error_msg)[:200]}",
+                        "suggestion": "请修复代码错误后重试",
+                    }
+                )
                 score -= 25
 
         passed = score >= self.PHASE_PASS_THRESHOLD["coding"]
@@ -247,33 +268,39 @@ class PhaseEvaluator:
         for name, pattern in self.REQUIRED_ELEMENTS["paper"]:
             if not re.search(pattern, content, re.IGNORECASE):
                 severity = "error" if name in ["摘要", "模型建立"] else "warning"
-                issues.append({
-                    "severity": severity,
-                    "category": "完整性",
-                    "message": f"缺少{name}部分",
-                    "suggestion": f"请补充{name}部分",
-                })
+                issues.append(
+                    {
+                        "severity": severity,
+                        "category": "完整性",
+                        "message": f"缺少{name}部分",
+                        "suggestion": f"请补充{name}部分",
+                    }
+                )
                 score -= 10 if severity == "error" else 5
 
         # 2. 长度检查
         if len(content) < 1000:
-            issues.append({
-                "severity": "error",
-                "category": "内容不足",
-                "message": f"论文内容过短 ({len(content)} 字符)",
-                "suggestion": "标准建模论文应至少 2000 字",
-            })
+            issues.append(
+                {
+                    "severity": "error",
+                    "category": "内容不足",
+                    "message": f"论文内容过短 ({len(content)} 字符)",
+                    "suggestion": "标准建模论文应至少 2000 字",
+                }
+            )
             score -= 20
 
         # 3. 占位符检查
         placeholders = re.findall(r"(?:待补充|TODO|TBD|待完善|占位)", content, re.IGNORECASE)
         if placeholders:
-            issues.append({
-                "severity": "error",
-                "category": "未完成",
-                "message": f"发现 {len(placeholders)} 处占位符",
-                "suggestion": "请完成所有标记为待补充的内容",
-            })
+            issues.append(
+                {
+                    "severity": "error",
+                    "category": "未完成",
+                    "message": f"发现 {len(placeholders)} 处占位符",
+                    "suggestion": "请完成所有标记为待补充的内容",
+                }
+            )
             score -= 15
 
         # 4. 图表引用检查
@@ -281,14 +308,16 @@ class PhaseEvaluator:
             suggestions.append("建议添加图表增强论文说服力")
 
         # 5. 公式检查
-        latex_count = len(re.findall(r'\$\$[^$]+\$\$|\$[^$]+\$', content))
+        latex_count = len(re.findall(r"\$\$[^$]+\$\$|\$[^$]+\$", content))
         if latex_count < 2:
-            issues.append({
-                "severity": "warning",
-                "category": "格式",
-                "message": "论文中公式较少",
-                "suggestion": "数学模型部分应使用 LaTeX 公式",
-            })
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "格式",
+                    "message": "论文中公式较少",
+                    "suggestion": "数学模型部分应使用 LaTeX 公式",
+                }
+            )
             score -= 5
 
         passed = score >= self.PHASE_PASS_THRESHOLD["paper"]
@@ -300,7 +329,6 @@ class PhaseEvaluator:
             suggestions=suggestions,
             summary=f"论文评估: {score}/100 {'通过' if passed else '不通过'}",
         )
-
 
     async def evaluate_code_paper_consistency(
         self,
@@ -323,15 +351,18 @@ class PhaseEvaluator:
 
         eval_prompt = (
             "你是一位严谨的数学建模论文评审专家。请检查以下论文与代码输出之间是否一致。\n\n"
-            "## 代码输出\n```\n" + (code_output[:3000] if code_output else "（无输出）") + "\n```\n\n"
-            "## 论文内容\n" + (paper_content[:5000] if paper_content else "（无内容）") + "\n\n"
+            "## 代码输出\n```\n"
+            + (code_output[:3000] if code_output else "（无输出）")
+            + "\n```\n\n"
+            "## 论文内容\n" + (paper_content[:8000] if paper_content else "（无内容）") + "\n\n"
             "请逐项检查：\n"
             "1. 论文中声称的关键数值结果是否与代码输出一致（逐项对比）\n"
             "2. 论文中的图表描述是否与代码生成的可视化匹配\n"
             "3. 论文中的结论是否得到代码执行结果的支持\n\n"
             "以 JSON 格式输出检查结果（只输出 JSON，不要有其他文字）：\n"
             '{"is_consistent": true/false,'
-            '"issues": [{"severity": "error|warning", "location": "问题位置", "detail": "具体说明"}],'
+            '"issues": [{"severity": "error|warning", '
+            '"location": "问题位置", "detail": "具体说明"}],'
             '"summary": "总体评价（中文一句话）"}'
         )
 
@@ -342,12 +373,14 @@ class PhaseEvaluator:
             if not result.get("is_consistent", True):
                 score = 50
                 for issue in result.get("issues", []):
-                    issues.append({
-                        "severity": issue.get("severity", "warning"),
-                        "category": "代码-论文一致性",
-                        "message": issue.get("detail", ""),
-                        "location": issue.get("location", ""),
-                    })
+                    issues.append(
+                        {
+                            "severity": issue.get("severity", "warning"),
+                            "category": "代码-论文一致性",
+                            "message": issue.get("detail", ""),
+                            "location": issue.get("location", ""),
+                        }
+                    )
                     score -= 15
                 score = max(0, score)
 
@@ -357,7 +390,15 @@ class PhaseEvaluator:
         except Exception as e:
             logger.warning(f"LLM 代码-论文一致性检查失败，降级通过: {e}")
             passed = True
-            summary = "一致性检查：LLM 评估暂不可用，默认通过"
+            summary = "一致性检查：LLM 评估暂不可用，未完成审校"
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "审校未完成",
+                    "message": f"代码-论文一致性审校未完成，结果未经校验: {str(e)[:160]}",
+                    "suggestion": "建议在任务详情重跑论文阶段，或检查审校模型输出上限",
+                }
+            )
 
         return EvalResult(
             phase="code_paper_consistency",
@@ -385,7 +426,7 @@ class PhaseEvaluator:
 
         eval_prompt = (
             "你是一位应用数学教授。请严格检查以下数学建模论文中的公式逻辑自洽性。\n\n"
-            "## 论文内容\n" + (model_content[:5000] if model_content else "（无内容）") + "\n\n"
+            "## 论文内容\n" + (model_content[:8000] if model_content else "（无内容）") + "\n\n"
             "请逐项检查：\n"
             "1. **变量定义一致性**：所有变量在使用前是否已定义，同一符号在不同部分是否含义一致\n"
             "2. **量纲一致性**：公式两边的量纲是否匹配（如左边是长度，右边各项也应为长度）\n"
@@ -406,12 +447,14 @@ class PhaseEvaluator:
             if not result.get("is_consistent", True):
                 score = 50
                 for issue in result.get("issues", []):
-                    issues.append({
-                        "severity": issue.get("severity", "warning"),
-                        "category": f"公式自洽-{issue.get('category', '未知')}",
-                        "message": issue.get("detail", ""),
-                        "location": issue.get("location", ""),
-                    })
+                    issues.append(
+                        {
+                            "severity": issue.get("severity", "warning"),
+                            "category": f"公式自洽-{issue.get('category', '未知')}",
+                            "message": issue.get("detail", ""),
+                            "location": issue.get("location", ""),
+                        }
+                    )
                     score -= 15
                 score = max(0, score)
 
@@ -421,7 +464,15 @@ class PhaseEvaluator:
         except Exception as e:
             logger.warning(f"LLM 公式自洽性检查失败，降级通过: {e}")
             passed = True
-            summary = "公式自洽性：LLM 评估暂不可用，默认通过"
+            summary = "公式自洽性：LLM 评估暂不可用，未完成审校"
+            issues.append(
+                {
+                    "severity": "warning",
+                    "category": "审校未完成",
+                    "message": f"公式自洽性审校未完成，结果未经校验: {str(e)[:160]}",
+                    "suggestion": "建议在任务详情重跑论文阶段，或检查审校模型输出上限",
+                }
+            )
 
         return EvalResult(
             phase="formula_consistency",
@@ -451,7 +502,7 @@ class FeedbackRunner:
         self.mode = mode
         self.evaluator = PhaseEvaluator()
         self.on_eval_callback = on_eval_callback
-        self.history: List[EvalResult] = []
+        self.history: list[EvalResult] = []
 
     async def evaluate_and_retry(
         self,
@@ -535,7 +586,7 @@ class FeedbackRunner:
             parts.append("\n需要改进的问题：")
             for issue in eval_result.issues:
                 parts.append(f"- [{issue['severity']}] {issue['message']}")
-                if issue.get('suggestion'):
+                if issue.get("suggestion"):
                     parts.append(f"  建议: {issue['suggestion']}")
 
         if eval_result.suggestions:
@@ -545,7 +596,7 @@ class FeedbackRunner:
 
         return "\n".join(parts)
 
-    def get_report(self) -> Dict[str, Any]:
+    def get_report(self) -> dict[str, Any]:
         """获取评估报告"""
         if not self.history:
             return {"status": "no_evaluation", "results": []}

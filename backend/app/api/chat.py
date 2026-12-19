@@ -1,10 +1,12 @@
 """对话 API — 支持流式和非流式"""
 
 import json
+from collections.abc import AsyncIterator
+
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import Optional, AsyncIterator
+
 from app.core.llm.litellm_provider import LLMFactory
 from app.utils.llm_config import load_llm_config
 
@@ -13,7 +15,7 @@ router = APIRouter()
 
 class ChatRequest(BaseModel):
     message: str
-    task_id: Optional[str] = None
+    task_id: str | None = None
     model: str = "deepseek-chat"
 
 
@@ -28,9 +30,7 @@ def get_llm():
     llm_cfg = load_llm_config("coordinator")
     if llm_cfg.is_configured:
         return LLMFactory.create(
-            api_key=llm_cfg.api_key,
-            base_url=llm_cfg.base_url,
-            model=llm_cfg.model
+            api_key=llm_cfg.api_key, base_url=llm_cfg.base_url, model=llm_cfg.model
         )
     return None
 
@@ -39,28 +39,27 @@ def get_llm():
 async def chat(request: ChatRequest):
     """对话接口"""
     llm = get_llm()
-    
+
     if llm:
         try:
             messages = [
                 {"role": "system", "content": "你是 MathModelPro 数学建模助手，用中文回复。"},
-                {"role": "user", "content": request.message}
+                {"role": "user", "content": request.message},
             ]
             response = await llm.chat(messages)
             return ChatResponse(
                 reply=response["content"],
                 model=request.model,
-                tokens_used=response.get("usage", {}).get("total_tokens", 0)
+                tokens_used=response.get("usage", {}).get("total_tokens", 0),
             )
         except Exception as e:
             return ChatResponse(
-                reply=f"LLM 调用失败: {str(e)}\n\n请检查 API Key 配置。",
-                model=request.model
+                reply=f"LLM 调用失败: {str(e)}\n\n请检查 API Key 配置。", model=request.model
             )
-    
+
     return ChatResponse(
         reply=f"收到你的消息：{request.message}\n\n请先在设置页面配置 API Key。",
-        model=request.model
+        model=request.model,
     )
 
 
@@ -68,30 +67,34 @@ async def chat(request: ChatRequest):
 async def analyze_problem(request: ChatRequest):
     """分析问题接口"""
     llm = get_llm()
-    
+
     if llm:
         try:
             messages = [
-                {"role": "system", "content": "你是数学建模协调器，负责分析问题。用 JSON 格式回复。"},
-                {"role": "user", "content": f"请分析以下数学建模问题：\n\n{request.message}"}
+                {
+                    "role": "system",
+                    "content": "你是数学建模协调器，负责分析问题。用 JSON 格式回复。",
+                },
+                {"role": "user", "content": f"请分析以下数学建模问题：\n\n{request.message}"},
             ]
             response = await llm.chat(messages)
             return {"analysis": {"content": response["content"]}, "suggestion": "已分析"}
         except Exception as e:
             return {"error": str(e)}
-    
+
     return {
         "analysis": {
             "problem_type": "优化问题",
             "key_variables": ["x", "y"],
             "constraints": [],
-            "objective": "目标函数"
+            "objective": "目标函数",
         },
-        "suggestion": "请先配置 API Key"
+        "suggestion": "请先配置 API Key",
     }
 
 
 # ── 流式端点 ────────────────────────────────────────────────
+
 
 @router.post("/chat/stream")
 async def chat_stream(request: ChatRequest):

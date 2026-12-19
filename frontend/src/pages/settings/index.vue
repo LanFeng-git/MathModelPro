@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import service from '@/utils/request'
 import { useNotify } from '@/composables/useNotify'
 import { useApiKeyStore } from '@/stores/apiKeys'
+import { handleApiError } from '@/utils/apiErrorHandler'
 
 const router = useRouter()
 const notify = useNotify()
@@ -48,7 +49,7 @@ onMounted(async () => {
       const parsed = JSON.parse(local)
       if (parsed.model) Object.assign(settings.model, parsed.model)
       if (parsed.general) Object.assign(settings.general, parsed.general)
-    } catch {}
+    } catch (e) { console.warn('localStorage 设置解析失败:', e) }
   }
 
   // 步骤2：从 apiKeyStore（Pinia，单一数据源）加载 API Key
@@ -93,7 +94,7 @@ onMounted(async () => {
     if (res.data.model) {
       settings.model = { ...settings.model, ...res.data.model }
     }
-  } catch {}
+  } catch (e) { handleApiError(e, '加载系统设置') }
 })
 
 const maskKey = (key: string) => {

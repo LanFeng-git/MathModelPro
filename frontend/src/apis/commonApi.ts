@@ -64,6 +64,6 @@ export function getServiceStatus() {
  */
 export function cancelTask(task_id: string) {
 	return request.post<{ success: boolean; message: string }>(
-		`/api/v1/tasks/${task_id}/cancel`,
+		`/api/v2/tasks/${task_id}/cancel`,
 	);
 }

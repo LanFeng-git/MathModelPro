@@ -1,10 +1,11 @@
 """建模手 Agent — 构建数学模型"""
 
+# ruff: noqa: E501 — 首行提示词为完整的一句话，允许超过行宽
+
 import json
 from typing import Any
 
-from .base import BaseAgent, extract_json
-
+from .base import BaseAgent, extract_json, with_feedback
 
 MODELER_PROMPT = """你是一位资深的数学建模专家（Modeler）。根据协调员的分析结果，为问题建立最合适的数学模型。
 
@@ -95,6 +96,7 @@ MODELER_PROMPT = """你是一位资深的数学建模专家（Modeler）。根�
 
 
 class ModelerAgent(BaseAgent):
+    max_tokens = 8192  # 推理模型会消耗较多 reasoning tokens，避免 JSON 被截断
 
     def __init__(self, llm):
         super().__init__(llm)
@@ -122,6 +124,12 @@ class ModelerAgent(BaseAgent):
             f"## 问题描述\n{problem}\n\n"
             f"## 协调器分析结果\n{json.dumps(analysis, ensure_ascii=False, indent=2)}"
         )
+        references = str(context.get("references", "") or "").strip()
+        if references:
+            user_msg += (
+                "\n\n## 可参考文献（仅作建模方法参考，不得编造数据或引用）\n" + references
+            )
+        user_msg = with_feedback(user_msg, context.get("feedback", ""))
         resp = await self.chat(user_msg)
 
         try:

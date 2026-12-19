@@ -1,10 +1,9 @@
 """API 契约 — Pydantic 请求/响应模型"""
 
 from pydantic import BaseModel, Field
-from typing import Optional
-
 
 # ── 任务 ──────────────────────────────────────────────
+
 
 class CreateTaskRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
@@ -13,6 +12,8 @@ class CreateTaskRequest(BaseModel):
     language: str = "python"
     template_id: str = "cumcm"
     notes: str = Field(default="", max_length=2000)  # 用户特殊要求
+    hil_enabled: bool = False  # 是否启用关键阶段人工审批（HIL）
+    hil_stages: list[str] = Field(default_factory=list)  # 需要审批的阶段
 
 
 class TaskResponse(BaseModel):
@@ -25,14 +26,25 @@ class TaskResponse(BaseModel):
     status: str
     progress: dict
     agent_status: dict = {}
-    paper_content: Optional[str] = None
-    code: Optional[str] = None
+    paper_content: str | None = None
+    code: str | None = None
     notes: str = ""
     figures: list = []
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
-    started_at: Optional[str] = None
-    completed_at: Optional[str] = None
+    token_usage: dict = Field(default_factory=dict)
+    literature: list = Field(default_factory=list)
+    quality_report: dict = Field(default_factory=dict)
+    checkpoint: dict = Field(default_factory=dict)
+    hil_enabled: bool = False
+    hil_stages: list[str] = Field(default_factory=list)
+    created_at: str | None = None
+    updated_at: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+
+
+class UpdateTaskRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
 
 
 class TaskListResponse(BaseModel):
@@ -41,6 +53,7 @@ class TaskListResponse(BaseModel):
 
 
 # ── Agent 配置 ─────────────────────────────────────────
+
 
 class AgentConfigModel(BaseModel):
     apiKey: str = ""
@@ -64,17 +77,19 @@ class SaveApiConfigResponse(BaseModel):
 
 # ── 设置 ──────────────────────────────────────────────
 
+
 class SettingsResponse(BaseModel):
     api: dict[str, dict]
     model: dict
 
 
 class UpdateSettingsRequest(BaseModel):
-    api: Optional[dict] = None
-    model: Optional[dict] = None
+    api: dict | None = None
+    model: dict | None = None
 
 
 # ── 聊天 ──────────────────────────────────────────────
+
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
@@ -85,6 +100,7 @@ class ChatResponse(BaseModel):
 
 
 # ── 验证 ──────────────────────────────────────────────
+
 
 class ValidateApiKeyRequest(BaseModel):
     api_key: str

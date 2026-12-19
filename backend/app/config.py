@@ -1,13 +1,10 @@
 """全局配置管理 — 单一入口，统一多个配置来源"""
 
-import json
-import os
-from pathlib import Path
-from typing import Any, Optional
 from dataclasses import dataclass, field
-
+from pathlib import Path
 
 # ── 路径 ──────────────────────────────────────────────
+
 
 def _project_root() -> Path:
     """项目根目录 = backend/ 的父目录"""
@@ -19,6 +16,7 @@ def _data_dir() -> Path:
 
 
 # ── 模型 ──────────────────────────────────────────────
+
 
 @dataclass
 class AgentConfig:
@@ -33,7 +31,11 @@ class AgentConfig:
 
     def to_litellm_model(self) -> str:
         """转换为 litellm 格式的 model 名称"""
-        if self.base_url and "deepseek" in self.base_url and not self.model_id.startswith("deepseek/"):
+        if (
+            self.base_url
+            and "deepseek" in self.base_url
+            and not self.model_id.startswith("deepseek/")
+        ):
             return f"deepseek/{self.model_id}"
         return self.model_id
 
@@ -67,6 +69,7 @@ class AppConfig:
 
 
 # ── 加载 ──────────────────────────────────────────────
+
 
 class ConfigLoader:
     """从 config.json 加载配置，支持智能回退（委托统一加载器）"""
@@ -144,7 +147,7 @@ class ConfigLoader:
 
 # ── 全局单例 ──────────────────────────────────────────
 
-_config: Optional[AppConfig] = None
+_config: AppConfig | None = None
 
 
 def get_config() -> AppConfig:

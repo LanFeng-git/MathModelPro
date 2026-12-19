@@ -1,15 +1,17 @@
 """Web 搜索集成 — Tavily + Semantic Scholar"""
 
-import httpx
 import os
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
 from loguru import logger
 
 
 @dataclass
 class SearchResult:
     """搜索结果"""
+
     title: str
     url: str
     snippet: str
@@ -19,9 +21,10 @@ class SearchResult:
 @dataclass
 class ScholarPaper:
     """学术论文"""
+
     paper_id: str
     title: str
-    authors: List[str]
+    authors: list[str]
     year: int
     abstract: str
     citation_count: int
@@ -32,7 +35,7 @@ class ScholarPaper:
 class TavilySearch:
     """Tavily Web 搜索"""
 
-    def __init__(self, api_key: Optional[str] = None):
+    def __init__(self, api_key: str | None = None):
         self.api_key = api_key or os.getenv("TAVILY_API_KEY", "")
         self.base_url = "https://api.tavily.com"
 
@@ -45,7 +48,7 @@ class TavilySearch:
         query: str,
         max_results: int = 5,
         search_depth: str = "basic",
-    ) -> List[SearchResult]:
+    ) -> list[SearchResult]:
         """搜索网页"""
         if not self.available:
             logger.warning("Tavily API key not configured")
@@ -68,12 +71,14 @@ class TavilySearch:
 
                 results = []
                 for item in data.get("results", []):
-                    results.append(SearchResult(
-                        title=item.get("title", ""),
-                        url=item.get("url", ""),
-                        snippet=item.get("content", "")[:300],
-                        source="tavily",
-                    ))
+                    results.append(
+                        SearchResult(
+                            title=item.get("title", ""),
+                            url=item.get("url", ""),
+                            snippet=item.get("content", "")[:300],
+                            source="tavily",
+                        )
+                    )
                 return results
 
         except Exception as e:
@@ -90,8 +95,8 @@ class SemanticScholarSearch:
         self,
         query: str,
         limit: int = 10,
-        year_range: Optional[str] = None,
-    ) -> List[ScholarPaper]:
+        year_range: str | None = None,
+    ) -> list[ScholarPaper]:
         """搜索学术论文"""
         try:
             params = {
@@ -113,16 +118,18 @@ class SemanticScholarSearch:
                 papers = []
                 for item in data.get("data", []):
                     authors = [a.get("name", "") for a in item.get("authors", [])]
-                    papers.append(ScholarPaper(
-                        paper_id=item.get("paperId", ""),
-                        title=item.get("title", ""),
-                        authors=authors,
-                        year=item.get("year", 0),
-                        abstract=item.get("abstract", "") or "",
-                        citation_count=item.get("citationCount", 0),
-                        url=item.get("url", ""),
-                        venue=item.get("venue", ""),
-                    ))
+                    papers.append(
+                        ScholarPaper(
+                            paper_id=item.get("paperId", ""),
+                            title=item.get("title", ""),
+                            authors=authors,
+                            year=item.get("year", 0),
+                            abstract=item.get("abstract", "") or "",
+                            citation_count=item.get("citationCount", 0),
+                            url=item.get("url", ""),
+                            venue=item.get("venue", ""),
+                        )
+                    )
                 return papers
 
         except Exception as e:
@@ -133,7 +140,7 @@ class SemanticScholarSearch:
         self,
         topic: str,
         limit: int = 5,
-    ) -> List[ScholarPaper]:
+    ) -> list[ScholarPaper]:
         """搜索数学建模相关论文"""
         return await self.search(
             query=f"mathematical modeling {topic}",
@@ -144,7 +151,7 @@ class SemanticScholarSearch:
 class UnifiedSearch:
     """统一搜索接口"""
 
-    def __init__(self, tavily_key: Optional[str] = None):
+    def __init__(self, tavily_key: str | None = None):
         self.tavily = TavilySearch(tavily_key)
         self.scholar = SemanticScholarSearch()
 
@@ -152,7 +159,7 @@ class UnifiedSearch:
         self,
         query: str,
         max_results: int = 5,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """同时搜索网页和学术论文"""
         import asyncio
 

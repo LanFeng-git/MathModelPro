@@ -10,6 +10,8 @@ import FiguresGallery from './FiguresGallery.vue'
 import AgentStatus from './AgentStatus.vue'
 import ValidationReport from './ValidationReport.vue'
 import HILPanel from './HILPanel.vue'
+import QualityReport from './QualityReport.vue'
+import VersionHistory from './VersionHistory.vue'
 import service from '@/utils/request'
 
 const props = defineProps<{
@@ -31,6 +33,8 @@ const tabs = [
   { id: 'code', label: '代码', icon: '💻' },
   { id: 'figures', label: '图表', icon: '📊' },
   { id: 'literature', label: '文献', icon: '📚' },
+  { id: 'quality', label: '质量', icon: '🛡️' },
+  { id: 'versions', label: '版本', icon: '🗂️' },
   { id: 'logs', label: '日志', icon: '📋' }
 ]
 
@@ -128,6 +132,55 @@ const handleStart = async () => {
   }
 }
 
+const checkpointStages = computed(() => task.value?.checkpoint?.completed_stages ?? [])
+
+const handlePause = async () => {
+  try {
+    await taskStore.pauseTask(props.taskId)
+    notify.info('已暂停', '已完成阶段的进度已保存，可点击继续从断点恢复')
+  } catch {
+    notify.error('暂停失败', '请确认任务仍在运行')
+  }
+}
+
+const handleResume = async () => {
+  try {
+    await taskStore.resumeTask(props.taskId)
+    notify.info('已继续', '将从最近完成的阶段继续执行')
+  } catch {
+    notify.error('恢复失败', '请稍后重试')
+  }
+}
+
+const stageNames: Record<string, string> = {
+  analysis: '问题分析',
+  modeling: '数学模型',
+  coding: '求解代码',
+  paper: '论文撰写',
+}
+
+const handleVersionRestored = async () => {
+  await taskStore.fetchTask(props.taskId)
+}
+
+const handleRegenerateStage = async (stage: string) => {
+  const ok = await confirm({
+    title: '重跑阶段',
+    description: `将保留前置阶段产物，重跑「${stageNames[stage] || stage}」及后续阶段，当前下游结果会被覆盖。`,
+    confirmText: '开始重跑',
+    variant: 'default',
+  })
+  if (!ok) return
+  const feedback = window.prompt('可选：填写给该阶段的修改意见（留空直接重跑）', '')
+  if (feedback === null) return
+  try {
+    await taskStore.regenerateFromStage(props.taskId, stage, feedback)
+    notify.info('已开始重跑', `从「${stageNames[stage] || stage}」阶段重新生成`)
+  } catch {
+    notify.error('重跑失败', '请确认任务当前不处于运行或等待审批状态')
+  }
+}
+
 // 文献检索
 const searchingLit = ref(false)
 const searchLiterature = async () => {
@@ -161,14 +214,23 @@ const formatTime = (date: string) => {
       <div class="flex items-center gap-3">
         <h2 class="text-sm font-medium text-white">{{ task?.name || '任务详情' }}</h2>
         <span class="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">{{ task?.language || 'python' }}</span>
+        <span v-if="task?.token_usage?.total" class="text-[10px] text-zinc-500">
+          🪙 {{ task.token_usage.total }} tokens
+        </span>
         <span v-if="task?.status === 'running'" class="text-[10px] px-2 py-0.5 rounded bg-blue-900/30 text-blue-400 flex items-center gap-1">
           <span class="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></span>
           运行中 {{ task?.progress?.overall || 0 }}%
         </span>
         <span v-else-if="task?.status === 'completed'" class="text-[10px] px-2 py-0.5 rounded bg-green-900/30 text-green-400">✓ 已完成</span>
         <span v-else-if="task?.status === 'failed'" class="text-[10px] px-2 py-0.5 rounded bg-red-900/30 text-red-400">✗ 失败</span>
+        <span v-else-if="task?.status === 'waiting'" class="text-[10px] px-2 py-0.5 rounded bg-purple-900/30 text-purple-300">
+          ⏳ 等待人工确认
+        </span>
+        <span v-else-if="task?.status === 'paused'" class="text-[10px] px-2 py-0.5 rounded bg-yellow-900/30 text-yellow-400">
+          ⏸ 已暂停 · 已完成 {{ checkpointStages.length }}/4 阶段
+        </span>
         <span v-if="task?.status === 'failed'" class="text-[10px] text-red-400/60">
-          {{ task?.token_usage?.total ? '执行过程中出错' : '请检查 API Key 是否有效' }}
+          {{ task?.token_usage?.total ? '执行过程中出错' : 'LLM 调用未成功，请检查 API 配置或查看日志' }}
         </span>
       </div>
       
@@ -176,6 +238,14 @@ const formatTime = (date: string) => {
         <button v-if="task?.status === 'pending'" @click="handleStart"
           class="px-3 py-1.5 text-xs bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center gap-1">
           ▶ 启动
+        </button>
+        <button v-if="task?.status === 'running'" @click="handlePause"
+          class="px-3 py-1.5 text-xs text-yellow-300 hover:text-yellow-200 hover:bg-yellow-900/20 rounded-lg transition-colors">
+          ⏸ 暂停
+        </button>
+        <button v-if="task?.status === 'paused'" @click="handleResume"
+          class="px-3 py-1.5 text-xs bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors">
+          ▶ 继续
         </button>
         <button @click="handleRetry" class="px-3 py-1.5 text-xs text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors">↻ 重新生成</button>
         <button @click="showValidation = true" class="px-3 py-1.5 text-xs text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors">📋 验收</button>
@@ -190,9 +260,13 @@ const formatTime = (date: string) => {
     <div v-if="task?.status === 'failed'" class="px-6 py-2 bg-red-950/10 border-b border-red-500/20 flex items-center gap-3 shrink-0">
       <span class="text-red-400 text-xs">✗</span>
       <span class="text-[11px] text-red-300 flex-1">
-        {{ task?.token_usage?.total ? '任务执行过程中出错' : 'API Key 可能无效或未配置，任务无法访问 AI 服务。' }}
+        {{ task?.token_usage?.total ? '任务执行过程中出错' : '任务执行失败，可能原因：API Key 无效、模型不可用或后端内部错误。请查看设置页确认 API 配置，或查看后端日志排查。' }}
       </span>
       <button @click="handleRetry" class="px-3 py-1 text-[10px] bg-red-500/20 text-red-300 rounded-lg hover:bg-red-500/30 transition-colors">↻ 重试</button>
+      <button v-if="checkpointStages.length > 0" @click="handleResume"
+        class="px-3 py-1 text-[10px] bg-green-500/20 text-green-300 rounded-lg hover:bg-green-500/30 transition-colors">
+        ▶ 从断点继续
+      </button>
       <router-link to="/settings" class="px-3 py-1 text-[10px] bg-blue-500/20 text-blue-300 rounded-lg hover:bg-blue-500/30 transition-colors">配置 API</router-link>
     </div>
 
@@ -209,7 +283,7 @@ const formatTime = (date: string) => {
 
     <!-- HIL 决策面板 -->
     <div class="px-6 shrink-0">
-      <HILPanel />
+      <HILPanel :task-id="taskId" />
     </div>
 
     <!-- 内容区 -->
@@ -217,6 +291,10 @@ const formatTime = (date: string) => {
       <PaperPreview v-if="activeTab === 'paper'" :task-id="taskId" />
       <CodeEditor v-else-if="activeTab === 'code'" :task-id="taskId" />
       <FiguresGallery v-else-if="activeTab === 'figures'" :task-id="taskId" />
+      <QualityReport v-else-if="activeTab === 'quality'" :report="task?.quality_report"
+        :task-status="task?.status" @regenerate="handleRegenerateStage" />
+      <VersionHistory v-else-if="activeTab === 'versions'" :task-id="taskId"
+        :task-status="task?.status" @restored="handleVersionRestored" />
       
       <!-- 文献检索 -->
       <div v-else-if="activeTab === 'literature'" class="h-full overflow-y-auto p-6">
@@ -230,8 +308,15 @@ const formatTime = (date: string) => {
           <div v-if="task?.literature?.length" class="space-y-3">
             <div v-for="(paper, i) in task.literature" :key="i" class="p-4 bg-zinc-900/50 border border-white/5 rounded-lg">
               <p class="text-sm font-medium text-white mb-1">{{ paper.title }}</p>
-              <p class="text-[10px] text-zinc-500 mb-1">{{ paper.authors?.join(', ') }} · {{ paper.year }}</p>
-              <div class="flex items-center gap-2"><span class="text-[10px] text-zinc-400">引用 {{ paper.citations }}</span></div>
+              <p class="text-[10px] text-zinc-500 mb-1">
+                {{ paper.authors?.join(', ') }} · {{ paper.year }}
+                <span v-if="paper.journal"> · {{ paper.journal }}</span>
+              </p>
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] text-zinc-400">引用 {{ paper.citations ?? paper.citation_count ?? 0 }}</span>
+                <a v-if="paper.url || paper.doi" :href="paper.url || `https://doi.org/${paper.doi}`" target="_blank" rel="noopener noreferrer"
+                  class="text-[10px] text-blue-400 hover:text-blue-300 ml-auto">查看原文 ↗</a>
+              </div>
             </div>
           </div>
           <div v-else class="text-center py-12">

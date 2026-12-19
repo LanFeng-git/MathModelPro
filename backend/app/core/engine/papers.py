@@ -1,28 +1,32 @@
 """获奖论文数据 — 参考 mathmodel-skill 的 empirical.json"""
 
-from typing import Dict, Any, List, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
 class PaperPattern:
     """获奖论文模式"""
+
     competition: str
     year: int
     award: str  # 国一/国二/省一/O/F/M/H
     problem: str  # A/B/C
     title: str
-    key_features: List[str]
-    model_types: List[str]
-    writing_style: Dict[str, Any]
-    common_mistakes: List[str]
+    key_features: list[str]
+    model_types: list[str]
+    writing_style: dict[str, Any]
+    common_mistakes: list[str]
 
 
 # ── 获奖论文模式数据 ──────────────────────────────────────
 
 CUMCM_PATTERNS = [
     PaperPattern(
-        competition="CUMCM", year=2024, award="国一", problem="A",
+        competition="CUMCM",
+        year=2024,
+        award="国一",
+        problem="A",
         title="2024国赛A题优秀论文模式",
         key_features=["连续优化", "偏微分方程", "物理建模", "数值仿真"],
         model_types=["PDE", "优化", "有限元", "蒙特卡洛"],
@@ -30,7 +34,10 @@ CUMCM_PATTERNS = [
         common_mistakes=["符号未定义", "公式编号错误", "图表无标题", "缺少灵敏度分析"],
     ),
     PaperPattern(
-        competition="CUMCM", year=2024, award="国一", problem="B",
+        competition="CUMCM",
+        year=2024,
+        award="国一",
+        problem="B",
         title="2024国赛B题优秀论文模式",
         key_features=["离散优化", "组合问题", "整数规划", "启发式算法"],
         model_types=["整数规划", "遗传算法", "模拟退火", "贪心算法"],
@@ -38,7 +45,10 @@ CUMCM_PATTERNS = [
         common_mistakes=["约束条件遗漏", "算法伪代码不清晰", "结果验证不足"],
     ),
     PaperPattern(
-        competition="CUMCM", year=2024, award="国一", problem="C",
+        competition="CUMCM",
+        year=2024,
+        award="国一",
+        problem="C",
         title="2024国赛C题优秀论文模式",
         key_features=["数据分析", "统计建模", "机器学习", "可视化"],
         model_types=["回归分析", "随机森林", "XGBoost", "聚类分析"],
@@ -49,15 +59,26 @@ CUMCM_PATTERNS = [
 
 MCM_PATTERNS = [
     PaperPattern(
-        competition="MCM", year=2024, award="O", problem="A",
+        competition="MCM",
+        year=2024,
+        award="O",
+        problem="A",
         title="2024美赛Outstanding论文模式",
         key_features=["创新模型", "深度分析", "优美排版", "完整推导"],
         model_types=["微分方程", "优化", "仿真", "灵敏度分析"],
-        writing_style={"摘要": "1页，Background+Method+Results+Conclusion", "公式密度": "高", "图表数量": "8-15", "页数": "25-35"},
+        writing_style={
+            "摘要": "1页，Background+Method+Results+Conclusion",
+            "公式密度": "高",
+            "图表数量": "8-15",
+            "页数": "25-35",
+        },
         common_mistakes=["Introduction太长", "缺少Sensitivity Analysis", "References格式不统一"],
     ),
     PaperPattern(
-        competition="MCM", year=2024, award="F", problem="A",
+        competition="MCM",
+        year=2024,
+        award="F",
+        problem="A",
         title="2024美赛Finalist论文模式",
         key_features=["完整推导", "较好排版", "有创新点"],
         model_types=["优化", "统计", "仿真"],
@@ -129,7 +150,7 @@ class PaperDatabase:
         self.mistakes = COMMON_MISTAKES
         self.guidelines = MODELING_GUIDELINES
 
-    def get_patterns(self, competition: str = None, award: str = None) -> List[Dict[str, Any]]:
+    def get_patterns(self, competition: str = None, award: str = None) -> list[dict[str, Any]]:
         """获取获奖论文模式"""
         result = self.patterns
         if competition:
@@ -150,15 +171,15 @@ class PaperDatabase:
             for p in result
         ]
 
-    def get_mistakes(self, competition: str = "CUMCM") -> List[str]:
+    def get_mistakes(self, competition: str = "CUMCM") -> list[str]:
         """获取常见易错点"""
         return self.mistakes.get(competition, [])
 
-    def get_guidelines(self) -> Dict[str, Any]:
+    def get_guidelines(self) -> dict[str, Any]:
         """获取写作规范"""
         return self.guidelines
 
-    def get_writing_guide(self, competition: str = "CUMCM") -> Dict[str, Any]:
+    def get_writing_guide(self, competition: str = "CUMCM") -> dict[str, Any]:
         """获取写作指南"""
         return {
             "competition": competition,

@@ -1,13 +1,14 @@
+# ruff: noqa: E501 — 验收规则与提示文本包含较长的字符串
 """论文验收系统 — 文本泄漏检测 + 数值一致性 + 格式检查"""
 
 import re
-from typing import Dict, Any, List, Tuple
 from dataclasses import dataclass, field
 
 
 @dataclass
 class ValidationIssue:
     """验收问题"""
+
     severity: str  # error / warning / info
     category: str  # leak / number / format / structure
     message: str
@@ -18,14 +19,23 @@ class ValidationIssue:
 @dataclass
 class ValidationReport:
     """验收报告"""
+
     total_score: int = 0  # 0-100
-    issues: List[ValidationIssue] = field(default_factory=list)
+    issues: list[ValidationIssue] = field(default_factory=list)
     summary: str = ""
 
-    def add_issue(self, severity: str, category: str, message: str, location: str = "", suggestion: str = ""):
-        self.issues.append(ValidationIssue(
-            severity=severity, category=category, message=message, location=location, suggestion=suggestion
-        ))
+    def add_issue(
+        self, severity: str, category: str, message: str, location: str = "", suggestion: str = ""
+    ):
+        self.issues.append(
+            ValidationIssue(
+                severity=severity,
+                category=category,
+                message=message,
+                location=location,
+                suggestion=suggestion,
+            )
+        )
 
     @property
     def error_count(self) -> int:
@@ -98,9 +108,10 @@ class PaperValidator:
                 end = min(len(content), m.end() + 20)
                 context = content[start:end].replace("\n", " ")
                 report.add_issue(
-                    "error", "leak",
+                    "error",
+                    "leak",
                     f"检测到 {desc}：「{context}」",
-                    suggestion="删除或改写该段落，避免暴露 AI 生成痕迹"
+                    suggestion="删除或改写该段落，避免暴露 AI 生成痕迹",
                 )
 
     def _check_structure(self, content: str, report: ValidationReport):
@@ -111,17 +122,19 @@ class PaperValidator:
                 found_sections.append(section)
             else:
                 report.add_issue(
-                    "error", "structure",
+                    "error",
+                    "structure",
                     f"缺少必要章节：「{section}」",
-                    suggestion=f"请补充「{section}」部分"
+                    suggestion=f"请补充「{section}」部分",
                 )
 
         for section in self.RECOMMENDED_SECTIONS:
             if section not in content:
                 report.add_issue(
-                    "warning", "structure",
+                    "warning",
+                    "structure",
                     f"建议添加章节：「{section}」",
-                    suggestion=f"补充「{section}」会让论文更完整"
+                    suggestion=f"补充「{section}」会让论文更完整",
                 )
 
         # 检查是否有摘要
@@ -174,9 +187,10 @@ class PaperValidator:
         for i, p in enumerate(paragraphs):
             if len(p) > 1000 and not p.startswith("#"):
                 report.add_issue(
-                    "info", "format",
-                    f"第 {i+1} 段过长（{len(p)} 字），建议分段",
-                    suggestion="长段落会影响可读性"
+                    "info",
+                    "format",
+                    f"第 {i + 1} 段过长（{len(p)} 字），建议分段",
+                    suggestion="长段落会影响可读性",
                 )
 
     def _check_quality(self, content: str, report: ValidationReport):
@@ -185,21 +199,22 @@ class PaperValidator:
         placeholders = re.findall(r"(?:待补充|TODO|TBD|待完善|占位|示例)", content, re.IGNORECASE)
         if placeholders:
             report.add_issue(
-                "warning", "quality",
+                "warning",
+                "quality",
                 f"发现 {len(placeholders)} 处占位符/待补充标记",
-                suggestion="请完成所有待补充内容"
+                suggestion="请完成所有待补充内容",
             )
 
         # 检查关键词重复
         words = re.findall(r"[\u4e00-\u9fff]{2,4}", content)
         if words:
             from collections import Counter
+
             common = Counter(words).most_common(5)
             for word, count in common:
                 if count > 20 and word not in ["模型", "问题", "数据", "分析", "结果"]:
                     report.add_issue(
-                        "info", "quality",
-                        f"词语「{word}」出现 {count} 次，可能过度重复"
+                        "info", "quality", f"词语「{word}」出现 {count} 次，可能过度重复"
                     )
 
     def _calculate_score(self, report: ValidationReport) -> int:

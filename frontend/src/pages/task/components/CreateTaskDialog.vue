@@ -28,7 +28,9 @@ const form = ref({
   problem_text: '',
   language: 'python',
   template_id: 'cumcm',
-  notes: ''
+  notes: '',
+  hil_enabled: false,
+  hil_stages: ['modeling']
 })
 
 /** 拖拽上传的文件列表 */
@@ -52,6 +54,13 @@ const loadingCost = ref(false)
 const languages = [
   { id: 'python', label: 'Python', icon: '🐍' },
   // MATLAB 已移除，统一使用 Python (matplotlib/seaborn)
+]
+
+const hilStageOptions = [
+  { id: 'analysis', label: '问题分析' },
+  { id: 'modeling', label: '数学模型' },
+  { id: 'coding', label: '求解代码' },
+  { id: 'paper', label: '论文撰写' },
 ]
 
 const exampleProblems = [
@@ -143,7 +152,8 @@ const loadTemplates = async () => {
   try {
     const res = await service.get('/api/v1/typst/templates')
     templates.value = res.data.templates || []
-  } catch {
+  } catch (e) {
+    console.warn('模板列表加载失败，使用默认列表:', e)
     templates.value = [
       { id: 'cumcm', name: '国赛 (CUMCM)', lang: 'zh', description: '全国大学生数学建模竞赛' },
       { id: 'mcm', name: 'MCM/ICM (美赛)', lang: 'en', description: '美国大学生数学建模竞赛' },
@@ -156,9 +166,12 @@ const loadTemplates = async () => {
 const estimateCost = async () => {
   loadingCost.value = true
   try {
-    const res = await service.post('/api/v1/estimate/cost', { model: 'deepseek-chat' })
+    // 使用用户实际配置的模型ID估算费用
+    const cfg = apiKeyStore.coordinatorConfig
+    const model = (cfg && cfg.modelId) || 'deepseek-chat'
+    const res = await service.post('/api/v1/estimate/cost', { model })
     costEstimate.value = res.data
-  } catch {} finally {
+  } catch (e) { console.warn('费用估算失败:', e) } finally {
     loadingCost.value = false
   }
 }
@@ -183,7 +196,7 @@ const canSubmit = computed(() => {
 
 const handleClose = () => {
   emit('update:open', false)
-  form.value = { name: '', description: '', problem_text: '', language: 'python', template_id: 'cumcm', notes: '' }
+  form.value = { name: '', description: '', problem_text: '', language: 'python', template_id: 'cumcm', notes: '', hil_enabled: false, hil_stages: ['modeling'] }
   uploadedFiles.value = []
   extractResult.value = null
 }
@@ -215,7 +228,7 @@ const handleSubmit = async () => {
       writer: apiKeyStore.writerConfig,
       openalex_email: apiKeyStore.openalexEmail,
     })
-  } catch { /* 保存失败不阻塞提交流程 */ }
+  } catch (e) { /* 保存失败不阻塞提交流程 */ console.warn('API 配置预保存失败:', e) }
 
   isCreating.value = true
   try {
@@ -319,6 +332,27 @@ const enTemplates = computed(() => templates.value.filter(t => t.lang === 'en'))
               <textarea v-model="form.notes" rows="2"
                 placeholder="如：必须使用层次分析法、程序需输出中间结果、论文需包含灵敏度分析..."
                 class="w-full px-3 py-2 bg-zinc-900 border border-white/10 rounded-lg text-sm text-white placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-blue-500/30 focus:border-blue-500/30 resize-y transition-all"></textarea>
+            </div>
+
+            <!-- 人机协作审批 -->
+            <label class="flex items-start gap-2 p-3 bg-zinc-900/50 border border-white/5 rounded-lg cursor-pointer">
+              <input v-model="form.hil_enabled" type="checkbox" class="mt-0.5 accent-blue-500" />
+              <span>
+                <span class="block text-xs text-zinc-300">🙋 启用人工审批（HIL）</span>
+                <span class="block text-[10px] text-zinc-500 mt-0.5">
+                  在关键阶段暂停等待你确认、编辑（论文）、追问或重新生成；默认在数学模型阶段审批
+                </span>
+              </span>
+            </label>
+            <div v-if="form.hil_enabled" class="mt-2 flex flex-wrap items-center gap-3 px-3">
+              <span class="text-[10px] text-zinc-500">审批阶段：</span>
+              <label v-for="stage in hilStageOptions" :key="stage.id" class="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer">
+                <input v-model="form.hil_stages" type="checkbox" :value="stage.id" class="accent-blue-500" />
+                {{ stage.label }}
+              </label>
+              <span v-if="form.hil_stages.length === 0" class="text-[10px] text-amber-500">
+                未选择时使用服务端默认审批阶段
+              </span>
             </div>
 
             <!-- 代码语言 -->

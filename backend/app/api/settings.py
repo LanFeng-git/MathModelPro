@@ -1,27 +1,34 @@
 """系统设置 API"""
 
 import json
-import os
+from typing import Any
+
 from fastapi import APIRouter
-from pydantic import BaseModel
-from typing import Optional, Dict, Any
 from loguru import logger
+from pydantic import BaseModel
+
 from app._config_loader import load_raw_config, save_raw_config
+from app.utils.paper_style import get_style, get_template_list, to_css
 
 router = APIRouter()
 
 # 默认配置
 DEFAULT_CONFIG = {
     "api": {
-        "coordinator": {"apiKey": "", "baseUrl": "https://api.deepseek.com", "modelId": "deepseek-chat"},
-        "modeler": {"apiKey": "", "baseUrl": "https://api.deepseek.com", "modelId": "deepseek-chat"},
+        "coordinator": {
+            "apiKey": "",
+            "baseUrl": "https://api.deepseek.com",
+            "modelId": "deepseek-chat",
+        },
+        "modeler": {
+            "apiKey": "",
+            "baseUrl": "https://api.deepseek.com",
+            "modelId": "deepseek-chat",
+        },
         "coder": {"apiKey": "", "baseUrl": "https://api.deepseek.com", "modelId": "deepseek-chat"},
-        "writer": {"apiKey": "", "baseUrl": "https://api.deepseek.com", "modelId": "deepseek-chat"}
+        "writer": {"apiKey": "", "baseUrl": "https://api.deepseek.com", "modelId": "deepseek-chat"},
     },
-    "model": {
-        "defaultLanguage": "python",
-        "defaultTemplate": "cumcm"
-    }
+    "model": {"defaultLanguage": "python", "defaultTemplate": "cumcm"},
 }
 
 
@@ -31,7 +38,7 @@ def load_config():
     return cfg if cfg else DEFAULT_CONFIG.copy()
 
 
-def save_config(data: Dict[str, Any] = None):
+def save_config(data: dict[str, Any] = None):
     """保存配置到磁盘"""
     if data is not None:
         save_raw_config(data)
@@ -40,8 +47,8 @@ def save_config(data: Dict[str, Any] = None):
 
 
 class UpdateSettingsRequest(BaseModel):
-    api: Optional[Dict[str, Any]] = None
-    model: Optional[Dict[str, Any]] = None
+    api: dict[str, Any] | None = None
+    model: dict[str, Any] | None = None
 
 
 def _mask_api_key(key: str) -> str:
@@ -72,13 +79,16 @@ async def update_settings(request: UpdateSettingsRequest):
     if request.api is not None:
         for agent_name, agent_cfg in request.api.items():
             key_len = len(agent_cfg.get("apiKey", "")) if isinstance(agent_cfg, dict) else 0
-            logger.info(f"更新 Agent [{agent_name}]: Key长度={key_len}, 模型={agent_cfg.get('modelId', '?') if isinstance(agent_cfg, dict) else '?'}")
+            model_label = agent_cfg.get("modelId", "?") if isinstance(agent_cfg, dict) else "?"
+            logger.info(
+                f"更新 Agent [{agent_name}]: Key长度={key_len}, 模型={model_label}"
+            )
         cfg["api"] = request.api
     if request.model is not None:
         cfg["model"] = request.model
 
     save_config(cfg)
-    logger.info(f"设置已更新并持久化")
+    logger.info("设置已更新并持久化")
     return {"message": "Settings updated", "config": cfg}
 
 
@@ -91,27 +101,23 @@ async def get_api_key(agent_type: str = "coordinator"):
     api_key = agent_config.get("apiKey", "")
 
     # 脱敏显示
-    if api_key and len(api_key) > 8:
-        masked = api_key[:4] + "****" + api_key[-4:]
-    else:
-        masked = "未配置"
+    masked = api_key[:4] + "****" + api_key[-4:] if api_key and len(api_key) > 8 else "未配置"
 
-    return {
-        "agent_type": agent_type,
-        "has_key": bool(api_key),
-        "masked_key": masked
-    }
+    return {"agent_type": agent_type, "has_key": bool(api_key), "masked_key": masked}
 
 
 # ── OpenAlex Email 验证 ─────────────────────────────────────
 
+
 class ValidateOpenalexEmailRequest(BaseModel):
     """验证 OpenAlex Email 的请求体"""
+
     email: str
 
 
 class ValidateOpenalexEmailResponse(BaseModel):
     """验证 OpenAlex Email 的响应体"""
+
     valid: bool
     message: str
 
@@ -140,11 +146,6 @@ async def validate_openalex_email(request: ValidateOpenalexEmailRequest):
         return ValidateOpenalexEmailResponse(
             valid=False, message=f"✗ OpenAlex Email 验证失败: {error_msg}"
         )
-
-
-# ── 模板样式（供 Word/PDF 共享）──────────────────────────
-
-from app.utils.paper_style import get_template_list, to_css, get_style
 
 
 @router.get("/template/styles")

@@ -1,17 +1,19 @@
 """文献搜索模块 — OpenAlex + 独立文献表 + BibTeX 导出"""
 
 import uuid
-import httpx
-from typing import List, Dict, Any, Optional
 from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
 from loguru import logger
 
 
 @dataclass
 class Paper:
     """论文"""
+
     title: str
-    authors: List[str] = field(default_factory=list)
+    authors: list[str] = field(default_factory=list)
     year: int = 0
     abstract: str = ""
     doi: str = ""
@@ -73,7 +75,7 @@ class LiteratureSearch:
     SOURCE_OPENALEX = "openalex"
     SOURCE_CNKI = "cnki"
 
-    def __init__(self, email: Optional[str] = None):
+    def __init__(self, email: str | None = None):
         self.email = email
         self.base_url = "https://api.openalex.org"
         self._db_session = None  # 延迟注入
@@ -88,7 +90,7 @@ class LiteratureSearch:
         query: str,
         limit: int = 10,
         source: str = SOURCE_OPENALEX,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """搜索文献（支持多数据源）。
 
         Args:
@@ -103,15 +105,16 @@ class LiteratureSearch:
             return await self._search_cnki(query, limit)
         return await self._search_openalex(query, limit)
 
-    async def _search_cnki(self, query: str, limit: int = 10) -> List[Paper]:
+    async def _search_cnki(self, query: str, limit: int = 10) -> list[Paper]:
         """通过知网搜索文献（含百度学术兜底）。"""
         if self._cnki is None:
-            from app.core.engine.cnki_search import CnkiSearch
             import os
+
+            from app.core.engine.cnki_search import CnkiSearch
+
             # 调试模式：保存 HTML 到 data/debug/ 目录
             debug_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-                "data", "debug"
+                os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "debug"
             )
             self._cnki = CnkiSearch(debug_dir=debug_dir)
         try:
@@ -123,22 +126,18 @@ class LiteratureSearch:
             logger.warning(f"知网搜索失败: {e}")
             return []
 
-    async def _search_openalex(self, query: str, limit: int = 10) -> List[Paper]:
+    async def _search_openalex(self, query: str, limit: int = 10) -> list[Paper]:
         """通过 OpenAlex API 搜索文献。"""
         params = {
             "search": query,
             "per_page": limit,
-            "sort": "cited_by_count:desc",
         }
         if self.email:
             params["mailto"] = self.email
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.get(
-                    f"{self.base_url}/works",
-                    params=params
-                )
+                response = await client.get(f"{self.base_url}/works", params=params)
                 response.raise_for_status()
                 data = response.json()
 
@@ -184,7 +183,7 @@ class LiteratureSearch:
         task_id: str = None,
         limit: int = 10,
         source: str = SOURCE_CNKI,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """搜索文献并保存到独立文献表（DOI 去重）
 
         Args:
@@ -199,7 +198,7 @@ class LiteratureSearch:
 
     async def _save_to_db(
         self,
-        papers: List[Paper],
+        papers: list[Paper],
         query: str,
         task_id: str = None,
     ):
@@ -213,9 +212,11 @@ class LiteratureSearch:
                 # DOI 去重
                 existing = None
                 if paper.doi:
-                    existing = self._db_session.query(LiteratureDB).filter(
-                        LiteratureDB.doi == paper.doi
-                    ).first()
+                    existing = (
+                        self._db_session.query(LiteratureDB)
+                        .filter(LiteratureDB.doi == paper.doi)
+                        .first()
+                    )
 
                 if existing:
                     # 更新引用计数（可能已增长）
@@ -257,7 +258,7 @@ class LiteratureSearch:
         task_id: str = None,
         limit: int = 5,
         source: str = None,
-    ) -> List[Paper]:
+    ) -> list[Paper]:
         """搜索数学建模相关文献（保存到独立表）
 
         Args:
@@ -272,7 +273,7 @@ class LiteratureSearch:
         self,
         task_id: str = None,
         limit: int = 50,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """获取文献搜索历史"""
         if not self._db_session:
             return []
@@ -300,14 +301,15 @@ class LiteratureSearch:
         ]
 
     @staticmethod
-    def export_bibtex(papers: List[Dict[str, Any]]) -> str:
+    def export_bibtex(papers: list[dict[str, Any]]) -> str:
         """导出 BibTeX 格式"""
         lines = []
-        for i, p in enumerate(papers):
+        for _i, p in enumerate(papers):
             authors = p.get("authors", [])
             authors_bib = " and ".join(authors) if authors else "{Unknown}"
             first_author = authors[0].split()[-1] if authors else "unknown"
-            cite_key = f"{first_author}{p.get('year', '')}{p.get('title', '')[:20].split()[0].lower().rstrip(',.;:')}"
+            title_word = p.get("title", "")[:20].split()[0].lower().rstrip(",.;:")
+            cite_key = f"{first_author}{p.get('year', '')}{title_word}"
 
             lines.append(f"@article{{{cite_key},")
             lines.append(f"  title = {{{p.get('title', '')}}},")
@@ -325,7 +327,7 @@ class LiteratureSearch:
         return "\n".join(lines)
 
     @staticmethod
-    def export_reference_list(papers: List[Dict[str, Any]], style: str = "gb7714") -> str:
+    def export_reference_list(papers: list[dict[str, Any]], style: str = "gb7714") -> str:
         """导出格式化参考文献列表"""
         lines = ["# 参考文献\n"]
         for i, p in enumerate(papers, 1):

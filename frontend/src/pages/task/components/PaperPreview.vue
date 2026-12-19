@@ -23,7 +23,8 @@ const renderMarkdown = async (content: string) => {
   if (!content) { renderedHtml.value = ''; return }
   try {
     renderedHtml.value = await renderMd(content, props.taskId)
-  } catch {
+  } catch (e) {
+    console.warn('Markdown 渲染失败，使用原始文本:', e)
     renderedHtml.value = content
   }
 }
@@ -102,8 +103,9 @@ const printPdf = async () => {
   try {
     const res = await service.get('/api/v1/template/styles', { params: { template_id: 'cumcm' } })
     templateCss = res.data.css
-  } catch {
+  } catch (e) {
     // 兜底：使用内联默认样式
+    console.warn('模板样式加载失败，使用默认样式:', e)
     templateCss = `@page{size:A4;margin:2.5cm}body{font-family:'Times New Roman','SimSun',serif;font-size:12pt;line-height:1.8;margin:0;padding:0}p{text-indent:2em;margin:.35em 0;text-align:justify}h1{text-align:center;font-size:17pt;font-weight:bold;text-indent:0}h2{font-size:14pt;font-weight:bold;text-indent:0;page-break-before:always}h3{font-size:12pt;font-weight:bold;text-indent:0}table{border-collapse:collapse;width:100%;margin:.6em 0;font-size:10.5pt;page-break-inside:avoid}th,td{padding:.45em;text-align:center}th{font-weight:bold}pre{background:#f2f2f2;border:.8pt solid #b3b3b3;padding:.7em;font-size:10pt;overflow-x:auto;white-space:pre-wrap;font-family:'Courier New',monospace;text-indent:0}code{font-family:'Courier New',monospace;font-size:10pt}img{max-width:100%}.katex{font-size:1.05em}.katex-display{margin:.7em 0;text-align:center}@media print{body{padding:0}h2{page-break-before:always}h3,table,pre{page-break-inside:avoid}}`
   }
 

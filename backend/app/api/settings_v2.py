@@ -1,12 +1,16 @@
 """设置 API（V2）— 薄路由，委托给 ConfigService"""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+
 from app.api.deps import get_config_service
 from app.application.config import ConfigService
 from app.schemas import (
-    SaveApiConfigRequest, SaveApiConfigResponse,
-    ValidateApiKeyRequest, ValidateApiKeyResponse,
-    SettingsResponse, UpdateSettingsRequest,
+    SaveApiConfigRequest,
+    SaveApiConfigResponse,
+    SettingsResponse,
+    UpdateSettingsRequest,
+    ValidateApiKeyRequest,
+    ValidateApiKeyResponse,
 )
 
 router = APIRouter()
@@ -47,9 +51,7 @@ async def save_api_config(
         "writer": request.writer.model_dump(),
     }
     svc.save(configs, openalex_email=request.openalex_email)
-    configured = sum(
-        1 for v in configs.values() if v.get("apiKey", "").strip()
-    )
+    configured = sum(1 for v in configs.values() if v.get("apiKey", "").strip())
     return SaveApiConfigResponse(
         success=True,
         message=f"配置保存成功 ({configured}/4 个 Agent 已配置)",
@@ -63,7 +65,9 @@ async def validate_api_key(
 ):
     """验证 API Key 有效性"""
     valid, msg = await svc.validate_key(
-        request.api_key, request.base_url,
-        request.model_id, request.api_type,
+        request.api_key,
+        request.base_url,
+        request.model_id,
+        request.api_type,
     )
     return ValidateApiKeyResponse(valid=valid, message=msg)

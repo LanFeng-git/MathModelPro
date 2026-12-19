@@ -4,7 +4,6 @@ from app.domain.agent.base import extract_json
 
 
 class TestExtractJson:
-
     def test_pure_json(self):
         result = extract_json('{"key": "value"}')
         assert result == {"key": "value"}
@@ -28,6 +27,6 @@ class TestExtractJson:
     def test_invalid_raises(self):
         try:
             extract_json("not json at all")
-            assert False, "应该抛出异常"
+            raise AssertionError("应该抛出异常")
         except ValueError:
             pass
